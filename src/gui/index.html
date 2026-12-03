@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>clb</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+
+<header class="top">
+  <h1>clb</h1>
+  <span id="version" class="version"></span>
+  <span id="conn" class="conn" role="status">connecting…</span>
+  <span id="hello" class="hello"></span>
+  <span id="machines" class="machines" aria-label="How busy the machines are"></span>
+  <button id="btn-search" type="button" class="search-open" title="Search the sessions">Search</button>
+  <input id="search" class="search" type="search" placeholder="Search sessions" aria-label="Search the sessions" autocomplete="off" hidden>
+  <button id="btn-setup" type="button">Check</button>
+  <button id="btn-telegram" type="button">Telegram</button>
+  <button id="btn-settings" type="button">Settings</button>
+  <button id="btn-help" type="button">Help</button>
+  <button id="btn-new" class="primary" type="button">New session</button>
+</header>
+
+<section class="accounts-wrap" aria-labelledby="accounts-title">
+  <div class="section-head">
+    <h2 id="accounts-title">Accounts</h2>
+  </div>
+  <div id="accounts" class="accounts"></div>
+</section>
+
+<main class="main">
+  <aside class="side" aria-labelledby="sessions-title">
+    <div class="side-head">
+      <h2 id="sessions-title">Sessions</h2>
+      <button id="btn-close-all" type="button" class="small danger" hidden>Close all</button>
+    </div>
+    <div id="workspaces" class="workspaces" role="tablist" aria-label="Workspaces: the sessions of one folder" hidden></div>
+    <ul id="sessions" class="sessions"></ul>
+    <p id="no-sessions" class="hint" hidden>No sessions yet.</p>
+
+    <details id="ended-box" hidden open>
+      <summary>Closed sessions <span id="ended-count" class="count"></span></summary>
+      <ul id="ended" class="sessions"></ul>
+      <button id="btn-forget-ended" type="button" class="small danger">Forget all closed sessions</button>
+    </details>
+
+    <details id="others-box">
+      <summary>Not started by clb</summary>
+      <button id="btn-others" type="button">Look for them</button>
+      <ul id="others" class="others"></ul>
+    </details>
+  </aside>
+
+  <section id="empty" class="panel empty">
+    <h2>Pick a session</h2>
+  </section>
+
+  <section id="panel" class="panel" hidden aria-live="off">
+    <div class="panel-head">
+      <div class="who">
+        <h2 id="p-tag"></h2>
+        <button id="btn-rename" type="button" class="small">Rename</button>
+        <span id="p-status" class="chip"></span>
+        <span id="p-attached" class="chip plain" hidden>open in a terminal</span>
+      </div>
+      <div class="actions">
+        <button id="btn-resume" type="button" class="primary" hidden>Resume</button>
+        <button id="btn-terminal" type="button" title="Open the real screen in a Terminal window">Terminal</button>
+        <button id="btn-stop" type="button" title="Stop the running turn (Esc)">Stop</button>
+        <button id="btn-close" type="button" class="danger">Close</button>
+        <button id="btn-forget" type="button" hidden>Forget</button>
+      </div>
+    </div>
+    <div id="p-path" class="path"></div>
+    <div id="p-named" class="visually-hidden"></div>
+    <div id="p-run" class="run">
+      <span id="p-model"></span>
+      <button id="btn-model" type="button" class="small" title="Change the model">Change model</button>
+      <span id="p-mode"></span>
+      <button id="btn-mode" type="button" class="small" title="Next permission mode (auto, manual, accept edits, plan)">Next mode</button>
+    </div>
+    <div id="p-banner" class="banner" hidden></div>
+
+    <div class="tabs-row">
+      <div class="tabs" role="tablist" aria-label="View">
+        <button id="tab-screen" type="button" role="tab" aria-selected="true">Screen</button>
+        <button id="tab-result" type="button" role="tab" aria-selected="false">Last result</button>
+      </div>
+      <button id="btn-kbd" type="button" class="small kbd" aria-pressed="true">Keys</button>
+      <label id="history-box" class="history" for="history">Earlier lines
+        <select id="history">
+          <option value="0">none</option>
+          <option value="200">200</option>
+          <option value="1000">1000</option>
+          <option value="5000">5000</option>
+          <option value="20000">all</option>
+        </select>
+      </label>
+      <div id="fs-scroll" class="fs-scroll" role="group" aria-label="Scroll the conversation inside Claude" hidden>
+        <span>Full-screen</span>
+        <button id="fs-top" type="button">Start</button>
+        <button id="fs-up" type="button">↑ Earlier</button>
+        <button id="fs-down" type="button">↓ Later</button>
+        <button id="fs-bottom" type="button">Latest</button>
+      </div>
+    </div>
+
+    <pre id="screen" class="screen" tabindex="0" aria-label="The session's screen"></pre>
+    <div id="result" class="result" dir="auto" hidden></div>
+
+    <div id="live" class="live">
+      <div id="choices" class="choice-row" role="group" aria-label="The choices of the open dialog" hidden></div>
+      <div id="keypad" class="keypad" role="group" aria-label="Keys to press in the session"></div>
+      <div id="keypad-more" class="keypad" role="group" aria-label="More keys" hidden></div>
+      <div id="snippets" class="snippets" role="group" aria-label="Snippets: saved text to put into your prompt"></div>
+      <ul id="hints" class="hints" role="listbox" aria-label="What Claude suggests" hidden></ul>
+      <button id="suggestion" class="suggestion" type="button" hidden></button>
+      <form id="composer" class="composer">
+        <label class="visually-hidden" for="text">Text to type into the session</label>
+        <textarea id="text" rows="2" dir="auto" placeholder="Message Claude…"></textarea>
+        <div class="composer-side">
+          <button id="btn-send" class="primary" type="submit">Send</button>
+          <button id="btn-now" type="button" hidden>Send now</button>
+          <button id="btn-force" type="button" hidden>Send anyway</button>
+        </div>
+      </form>
+    </div>
+  </section>
+</main>
+
+<dialog id="dlg-new" aria-labelledby="new-title">
+  <form id="form-new" method="dialog">
+    <h2 id="new-title">New session</h2>
+
+    <fieldset>
+      <legend>Account</legend>
+      <div id="new-accounts" class="choices"></div>
+    </fieldset>
+
+    <p id="new-where" class="where"></p>
+    <label class="full-only" for="new-path">Folder</label>
+    <div id="new-saved" class="saved full-only" role="group" aria-label="Saved folders"></div>
+    <input class="full-only" id="new-path" type="text" autocomplete="off" spellcheck="false" placeholder="a path such as ~/Projects/my-app, or a saved name such as work or work/api" dir="ltr">
+    <ul id="new-suggest" class="suggest full-only"></ul>
+    <div class="save-row full-only">
+      <label class="visually-hidden" for="new-save-name">A name to save this folder under</label>
+      <input id="new-save-name" type="text" autocomplete="off" spellcheck="false" placeholder="save this folder under a name (one word)">
+      <button id="new-save" type="button">Save folder</button>
+    </div>
+
+    <label class="full-only" for="new-mode">Conversation</label>
+    <select class="full-only" id="new-mode">
+      <option value="new">A new conversation</option>
+      <option value="continue">Continue the last one here</option>
+      <option value="pick">Pick an earlier one</option>
+    </select>
+
+    <label for="new-name">Name <span class="optional">(optional)</span></label>
+    <input id="new-name" type="text" autocomplete="off" dir="auto">
+
+    <label class="full-only" for="new-flags">Flags <span class="optional">(optional)</span></label>
+    <input class="full-only" id="new-flags" type="text" autocomplete="off" spellcheck="false" dir="ltr" placeholder="--model opus">
+
+    <label class="tick full-only"><input id="new-attach" type="checkbox"> Open in Terminal too</label>
+
+    <p id="new-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button id="new-cancel" type="button">Cancel</button>
+      <button id="new-start" class="primary" type="submit">Start</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-settings" aria-labelledby="settings-title">
+  <h2 id="settings-title">Settings</h2>
+  <label class="tick"><input id="set-keyboard" type="checkbox"> Keyboard to the screen</label>
+  <p class="hint">↑ ↓ ← → Tab Space PgUp PgDn go to the session while you are not typing in a field. Click the screen and Enter, Esc, ⌫ and the digits go there too.</p>
+  <div class="dialog-actions">
+    <button id="settings-close" type="button">Close</button>
+  </div>
+</dialog>
+
+<dialog id="dlg-snippets" aria-labelledby="snippets-title">
+  <form id="form-snippet" method="dialog">
+    <h2 id="snippets-title">Snippets</h2>
+    <ul id="snippet-list" class="snippet-list"></ul>
+    <label for="snippet-name">Name</label>
+    <input id="snippet-name" type="text" autocomplete="off" maxlength="40" dir="auto">
+    <label for="snippet-text">Text</label>
+    <textarea id="snippet-text" rows="4" dir="auto" autocomplete="off" spellcheck="false"></textarea>
+    <label class="tick"><input id="snippet-secret" type="checkbox"> Secret</label>
+    <p id="snippet-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button id="snippet-close" type="button">Close</button>
+      <button id="snippet-save" class="primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-rename" aria-labelledby="rename-title">
+  <form id="form-rename" method="dialog">
+    <h2 id="rename-title">Rename the session</h2>
+    <label for="rename-name">Name</label>
+    <input id="rename-name" type="text" autocomplete="off" maxlength="60" dir="auto">
+    <p id="rename-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button id="rename-auto" type="button">Use the automatic name</button>
+      <button id="rename-cancel" type="button">Cancel</button>
+      <button id="rename-save" class="primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-model" aria-labelledby="model-title">
+  <form id="form-model" method="dialog">
+    <h2 id="model-title">Change the model of this session</h2>
+    <p id="model-now" class="hint"></p>
+    <label for="model-name">Model</label>
+    <input id="model-name" type="text" autocomplete="off" spellcheck="false" dir="ltr" placeholder="sonnet">
+    <p class="hint">Claude saves the model you choose as the default for new sessions of this account.</p>
+    <p id="model-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button id="model-list" type="button">Show Claude's list</button>
+      <button id="model-cancel" type="button">Cancel</button>
+      <button id="model-save" class="primary" type="submit">Change</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-confirm" aria-labelledby="confirm-text">
+  <form method="dialog">
+    <p id="confirm-text"></p>
+    <div class="dialog-actions">
+      <button id="confirm-no" type="button">No</button>
+      <button id="confirm-yes" class="danger" type="button">Yes</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-setup" class="help" aria-labelledby="setup-title">
+  <div class="help-head">
+    <h2 id="setup-title">Check and setup</h2>
+    <button id="setup-close" type="button">Close</button>
+  </div>
+  <div class="help-body">
+    <h3>Is everything in place?</h3>
+    <ul id="checks" class="checks"></ul>
+    <p id="checks-summary" class="summary">Checking…</p>
+    <div class="row">
+      <button id="setup-again" type="button">Check again</button>
+    </div>
+
+    <h3>Accounts</h3>
+    <p>The page uses the Claude accounts listed in clb's config file. If you logged in to another account on this Mac since then, it can be added. Nothing else in the config is changed, and no account is ever removed here.</p>
+    <div class="row">
+      <button id="setup-rescan" type="button">Look for new accounts</button>
+      <span id="rescan-result" class="hint"></span>
+    </div>
+
+    <h3>This page</h3>
+    <p id="setup-version"></p>
+    <div class="row">
+      <button id="setup-stop" type="button" class="danger">Stop serving this page</button>
+    </div>
+    <p class="hint">Stopping the page closes no session. Start it again with <code>clb gui</code> in a terminal.</p>
+  </div>
+</dialog>
+
+<dialog id="dlg-telegram" class="help" aria-labelledby="tg-title">
+  <div class="help-head">
+    <h2 id="tg-title">Telegram bot</h2>
+    <button id="tg-close" type="button">Close</button>
+  </div>
+  <div class="help-body">
+    <dl id="tg-status" class="status"></dl>
+    <p id="tg-error" class="error" role="alert" hidden></p>
+
+    <h3>1. The bot's token</h3>
+    <p>In Telegram, open <b>@BotFather</b>, send <code>/newbot</code> and copy the token it gives you. In BotFather also turn off groups and inline mode for the bot.</p>
+    <label for="tg-token">Token <span class="optional">(saved in clb's config file on this Mac; it is never shown again)</span></label>
+    <input id="tg-token" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:AA…" dir="ltr">
+    <label for="tg-proxy">Proxy to reach Telegram <span class="optional">(optional: socks5://host:port or http://host:port)</span></label>
+    <input id="tg-proxy" type="text" autocomplete="off" spellcheck="false" dir="ltr">
+    <div class="row">
+      <button id="tg-save" type="button">Save</button>
+    </div>
+
+    <h3>2. Pair your chat</h3>
+    <p>Pairing makes your own Telegram chat the only one the bot listens to. The bot must be stopped while you pair.</p>
+    <div class="row">
+      <button id="tg-pair" type="button">Pair</button>
+      <button id="tg-pair-cancel" type="button" hidden>Cancel</button>
+    </div>
+    <div id="tg-pairing" class="pairing" hidden>
+      <p id="tg-pairing-text"></p>
+      <p id="tg-code" class="code"></p>
+    </div>
+
+    <h3>3. Run the bot</h3>
+    <p>The bot runs in the background on this Mac until you stop it. Then send <code>/menu</code> to it in Telegram.</p>
+    <div class="row">
+      <button id="tg-start" type="button" class="primary">Start the bot</button>
+      <button id="tg-stop" type="button">Stop the bot</button>
+    </div>
+
+    <h3>Lock</h3>
+    <p>A locked bot ignores everything sent from Telegram until it is unlocked here (or with <code>clb unlock</code>). The sessions keep running.</p>
+    <div class="row">
+      <button id="tg-lock" type="button">Lock</button>
+      <button id="tg-unlock" type="button">Unlock</button>
+    </div>
+    <p class="hint">Turn on two-step verification in Telegram: whoever controls your chat controls these sessions.</p>
+  </div>
+</dialog>
+
+<dialog id="dlg-help" class="help" aria-labelledby="help-title">
+  <div class="help-head">
+    <h2 id="help-title">How to use this page</h2>
+    <button id="help-close" type="button">Close</button>
+  </div>
+  <div class="help-body">
+    <h3>Start a session</h3>
+    <p>Press <b>New session</b>. Choose the account (its usage is shown next to it), then the folder: pick a recent one or type a path and pick from the suggestions. Name and flags are optional. Press <b>Start</b>.</p>
+    <p>You choose the account every time. clb never picks one and never moves work to another account.</p>
+
+    <h3>Names, and coming back to a session</h3>
+    <p>A session is listed under the name Claude itself gives it once the conversation has a subject. <b>Rename</b> gives it a name of your own; "Use the automatic name" takes yours away again. A running session is renamed inside Claude too.</p>
+    <p>A closed session stays under <b>Closed sessions</b> (on the left) for 30 days. Each one there has <b>Resume</b>, which opens it again with the same Claude conversation, folder, account and name, and <b>Forget</b>, which removes it from the list. Choosing one shows its last result. <b>Forget all closed sessions</b> empties the list. Forgetting only removes it here: the conversation stays in Claude's own history.</p>
+    <p>For a conversation that was not started here, choose <b>Continue the most recent conversation in this folder</b> or <b>Pick an earlier conversation</b> in the New session form.</p>
+
+    <h3>Saved folders</h3>
+    <p>A folder you use often can be kept under a short name. In the New session form, write or pick the folder, write a name in the box under it and press <b>Save folder</b>. From then on the name is a button above the folder box, and you can write the name instead of the path.</p>
+    <p>To start in a folder inside a saved one, write the name, a slash and the folder: <code>work/api</code>. Choosing a saved folder also lists the folders inside it to pick from. The <b>×</b> on a saved folder's button forgets the name; the folder itself is not touched.</p>
+    <p>The same names work everywhere: <code>clb new -a &lt;account&gt; -p work</code> in a terminal, and in the Telegram bot. In a terminal they are managed with <code>clb folder add</code>, <code>clb folder ls</code> and <code>clb folder rm</code>.</p>
+
+    <h3>Type into a session</h3>
+    <p>Choose a session on the left. Write in the box under its screen. <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> starts a new line.</p>
+    <p>The text is typed into the real Claude CLI, so every Claude command works: <code>/compact</code>, <code>/model</code>, <code>/usage</code>, <code>/clear</code> and the rest. A line that starts with <code>!</code> runs as a shell command, as in the CLI.</p>
+    <p>If Claude is busy, your message is queued and taken after the current step.</p>
+
+    <h3>Claude's own hints for / and @</h3>
+    <p>While you write a word that starts with <code>/</code> (a command) or <code>@</code> (a file or folder), anywhere in your text, a list appears above the text box. You can ignore it and keep writing; choosing from it puts the choice into your text in place of that word. It is the list Claude itself shows in its input box: its commands, your own commands and skills, and the files and folders it finds. <kbd>↓</kbd> and <kbd>↑</kbd> move through it, <kbd>Tab</kbd> takes the marked one (or the first), a click takes that one, <kbd>Esc</kbd> hides it. Choosing a folder shows what is inside it. Claude shows a few rows at a time and scrolls with the down arrow: the row <b>More…</b> reads further down its list (up to 15), and typing more letters narrows it down.</p>
+    <p>To get the list, clb types the word into the session's input box, reads the list and takes the word out again. It does not do that while a dialog is open.</p>
+
+    <h3>While Claude is working: send now</h3>
+    <p>Text you send while Claude is working is queued: Claude takes it after the step it is on. <b>Send now</b> (shown while the session is busy; also <kbd>Ctrl</kbd>+<kbd>Enter</kbd> or <kbd>⌘</kbd>+<kbd>Enter</kbd> in the text box) sends it with Claude's own "send now" keys, <kbd>Ctrl</kbd>+<kbd>X</kbd> <kbd>Ctrl</kbd>+<kbd>S</kbd>: Claude takes it, and anything queued before, right away. With an empty text box the button sends what is queued already.</p>
+
+    <h3>Claude's suggested next prompt</h3>
+    <p>Some seconds after a turn Claude shows a suggested next prompt, dimmed, in its input box. The page shows it above the text box ("Claude suggests: …"). Click it and it is put into the text box, where you can change it before you send it.</p>
+
+    <h3>Earlier lines, and tables</h3>
+    <p>The screen box scrolls. Scroll to its top and earlier lines are loaded (or choose how many with <b>Earlier lines</b>; "all" is everything the terminal kept). Sessions are started in Claude's classic screen mode for this: everything Claude printed stays in the terminal. A session that runs in Claude's full-screen mode keeps the conversation inside Claude, and the terminal has no earlier lines: the buttons <b>Start</b>, <b>↑ Earlier</b>, <b>↓ Later</b> and <b>Latest</b> then scroll it inside Claude (anyone attached sees it scroll too).</p>
+    <p><b>Last result</b> draws a table in Claude's answer as a table.</p>
+
+    <h3>The top line</h3>
+    <p>The bar shows every running session as a stretch in the colour of its state, with a count per state: working, waiting for a shell, asking you, idle, stopped with an error. Next to it are the machines: this Mac, and a second machine when <code>remote_host</code> in the config names one, each with three small bars for <b>C</b>PU, memo<b>R</b>y and <b>G</b>PU. A bar turns amber from 70% and red from 90%; the exact numbers (and why the second machine is busy, when it says) are in the tooltip. The second machine is asked over ssh every 20 seconds.</p>
+    <p><b>Accounts</b> show two rings: how much of the 5-hour and of the 7-day limit is used (Claude reports those to its status line). The Fable models have a weekly limit of their own, which Claude shows only on its <code>/usage</code> screen. The small <b>⟳</b> button on an account's card reads it from there: clb opens <code>/usage</code> for a moment in a session of that account that waits for a prompt, reads the bars and closes it. It then appears as a third ring, with how long ago it was read in its tooltip.</p>
+    <p>On a session's card, under its name, are its account (with that account's colour dot, the same as on the account's card) and its model.</p>
+
+    <h3>Your keyboard and the screen</h3>
+    <p>With <b>Keyboard to the screen</b> on (Settings, or the <b>Keys</b> switch above the screen; on by default), the keyboard works on the session like in a terminal. While you are not typing in a field, <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> <kbd>Tab</kbd> <kbd>⇧Tab</kbd> <kbd>Space</kbd> <kbd>PgUp</kbd> <kbd>PgDn</kbd> go to the session. Click the screen (it gets a coloured edge) and <kbd>Enter</kbd>, <kbd>Esc</kbd>, <kbd>⌫</kbd> and the digits go there too. Those four only work with the screen clicked, so that a stray Enter cannot answer a dialog. Switched off, the keyboard does what it does on any page, and Tab moves between the buttons.</p>
+
+    <h3>Snippets</h3>
+    <p>Text you use often, saved once under a name: a prompt, a path, a credential. The names are the small chips above the text box. A click puts that snippet into your text where the caret is (or in place of what is selected); the <b>+</b> chip adds, changes and removes them.</p>
+    <p>Snippets are kept on this Mac in <code>~/.clb/snippets.json</code>, readable by you only; a session cannot read that folder. One marked <b>Secret</b> is never shown on the page (its chip has a key sign), and clb's own records of what you sent hold its name in place of its text. What you put into a prompt is still sent to Claude like anything else you write, and Claude may repeat it in an answer.</p>
+
+    <h3>Search, and a colour per folder</h3>
+    <p>Every workspace in the switch has its own <b>+</b>: a new session in that folder, for which only the account and an optional name are asked.</p>
+    <p><b>Search</b> in the top line opens a box: what you type narrows the session list to the cards that match (id, name, account, model, state, folder, last result; several words must all match). <kbd>Esc</kbd> clears and closes it.</p>
+    <p>Each folder has a colour of its own. A session's card carries it as the line on its left edge and, while all sessions are shown, as the folder's name under the session's name. Sessions of the same folder have the same colour; the workspace switch shows which is which.</p>
+
+    <h3>Workspaces</h3>
+    <p>The sessions that run in the same folder are one workspace, named after the folder (or the name it was saved under). When sessions run in more than one folder, a switch appears above the list: <b>All</b> and one entry per folder, each with its number of running sessions. Choosing one shows that folder's sessions only, goes back to the session you last used there, and puts its folder into the New session form.</p>
+
+    <h3>Answer a dialog</h3>
+    <p>When Claude asks for permission or asks a question, the session shows <b>waiting</b> and the dialog is on the screen. Answer with the keys under the screen: a number picks that option, the arrows move, <b>Enter</b> confirms, <b>Esc</b> declines.</p>
+    <p>The dialog's choices are also shown as buttons under the screen, with the words Claude uses ("1. Yes", "2. Red", …). Pressing one picks it. Some dialogs have choices without numbers, such as the first one in a new folder ("No, exit" / "Yes, I trust this folder"): for those clb moves the cursor to the choice you pressed, checks on the screen that it is there, and only then presses Enter.</p>
+    <p><b>An answer in your own words:</b> when Claude asks a question it adds the choice "Type something." after its own. While such a question is open, the text box under the screen is for exactly that: write your answer and press Enter (the button says <b>Answer</b>). It is typed into that choice and sent.</p>
+    <p>For a dialog without that choice (a permission prompt), text is not typed, because Enter after it could pick an answer by accident. The text stays in the box. <b>Send anyway</b> types it after asking once more.</p>
+    <p>A key press counts only for the screen you were looking at. If the screen changed in the meantime, nothing is pressed and the new screen is shown.</p>
+    <p>A new session in a folder Claude has not seen before asks whether to trust the folder. Its default answer is “No”, so press <b>↓</b> and then <b>Enter</b> to accept. clb never answers a dialog by itself.</p>
+
+    <h3>Model and mode</h3>
+    <p>Under the session's folder the page shows the model it runs on and its permission mode. <b>Next mode</b> goes to Claude's next mode, as Shift+Tab does: auto, manual (asks before each action), accept edits, plan. It is refused while a dialog is open.</p>
+    <p><b>Change model</b> sets another model with Claude's own <code>/model</code>, or shows Claude's list of models on the screen to choose from with the keys. Claude saves the model you choose as the default for new sessions of that account; to use a model for one session only, give the flag <code>--model</code> when you start it.</p>
+
+    <h3>Keys</h3>
+    <p>The row under the screen has the keys a dialog needs. <b>More keys</b> shows the rest: 5 to 9, 0, Page Up and Page Down. You can also click the screen and use your own keyboard for the same keys; click outside the screen to stop.</p>
+
+    <h3>The buttons</h3>
+    <dl>
+      <dt>Screen / Last result</dt><dd>The live screen of the session, or its last answer in full.</dd>
+      <dt>Earlier lines</dt><dd>Also shows that many lines from before what is on the screen now.</dd>
+      <dt>Open in Terminal</dt><dd>Opens the session's real screen in a Terminal window, as <code>clb attach</code> does. Everything works there, including keys this page does not have. F12 in that window leaves the session running.</dd>
+      <dt>Close all</dt><dd>Closes every running session, after asking.</dd>
+      <dt>Check</dt><dd>Checks that tmux, claude, the accounts and the config are in place, and whether each account is still logged in. It can also add accounts you logged in to later, and stop this page.</dd>
+      <dt>Telegram</dt><dd>Sets up and runs the Telegram bot: its token, pairing your chat, starting, stopping and locking it.</dd>
+      <dt>Stop turn</dt><dd>Stops what Claude is doing now (the Esc key). The session stays open.</dd>
+      <dt>Close</dt><dd>Ends the Claude process on this Mac, after asking. The last result is kept for a week.</dd>
+      <dt>Forget</dt><dd>Removes an ended session and its last result from the list.</dd>
+      <dt>Not started by clb</dt><dd>Shows Claude sessions you started yourself in a terminal. They can be seen, not controlled.</dd>
+    </dl>
+
+    <h3>What the states mean</h3>
+    <dl>
+      <dt>starting</dt><dd>Just launched; Claude has not reported a session yet.</dd>
+      <dt>needs attention</dt><dd>Still not started after a few seconds. Usually the folder-trust question.</dd>
+      <dt>idle</dt><dd>Waiting for a prompt.</dd>
+      <dt>busy</dt><dd>A turn is running.</dd>
+      <dt>waiting</dt><dd>A dialog is open and waits for your answer.</dd>
+      <dt>error</dt><dd>The turn failed, or Claude exited with an error. The screen shows why.</dd>
+      <dt>ended</dt><dd>The process is gone.</dd>
+    </dl>
+
+    <h3>The usage numbers</h3>
+    <p>They are the last numbers each account's own sessions reported: <b>5h</b> is the five-hour window, <b>7d</b> the weekly one. They only change while a session of that account is open, so “reported 2d ago” means the number is two days old.</p>
+
+    <h3>This page and its link</h3>
+    <p>The page is served only on this Mac and works only with the link <code>clb gui</code> opens. Each start makes a new link, so open the page with <code>clb gui</code>, not from a bookmark. <code>clb gui --stop</code> stops serving it; the sessions keep running.</p>
+
+    <h3>Flags that switch off the permission prompts</h3>
+    <p>Flags such as <code>--dangerously-skip-permissions</code> or <code>--permission-mode bypassPermissions</code> let Claude act without asking. The page asks you to confirm before it starts a session with one of them. The Telegram bot never accepts them.</p>
+
+    <h3>In a terminal</h3>
+    <p>Everything on this page can also be done with <code>clb</code> commands, and the other way round. <code>clb --help</code> lists every command with examples, and <code>clb &lt;command&gt; --help</code> explains one.</p>
+  </div>
+</dialog>
+
+<section id="gate" class="gate" hidden>
+  <h2>This page needs its link</h2>
+  <p>Run <code>clb gui</code> in a terminal on this Mac. It opens this page with the right link.</p>
+  <p id="gate-why" class="hint"></p>
+</section>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

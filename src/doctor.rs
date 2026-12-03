@@ -1,0 +1,140 @@
+//! `clb doctor`: check that everything clb needs is in place, and say what to do when it is not.
+//! The same checks are shown by the page.
+
+use crate::accounts;
+use crate::config::{Config, Ctx};
+use crate::usage;
+use crate::util::now_secs;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Level {
+    Ok,
+    Problem,
+    Note,
+}
+
+impl Level {
+    pub fn word(&self) -> &'static str {
+        match self {
+            Level::Ok => "ok",
+            Level::Problem => "problem",
+            Level::Note => "note",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Check {
+    pub level: Level,
+    pub text: String,
+}
+
+pub struct Report {
+    pub checks: Vec<Check>,
+    /// Each account and whether the CLI says it is logged in (`None` = it could not be asked).
+    pub logins: Vec<(String, Option<bool>)>,
+}
+
+impl Report {
+    pub fn problems(&self) -> usize {
+        self.checks.iter().filter(|c| c.level == Level::Problem).count()
+    }
+}
+
+fn version(bin: &str, arg: &str) -> Option<String> {
+    let out = Command::new(bin).arg(arg).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+pub fn report(ctx: &Ctx) -> Report {
+    let mut checks = Vec::new();
+    let mut check = |ok: bool, good: String, bad: String| {
+        checks.push(if ok { Check { level: Level::Ok, text: good } } else { Check { level: Level::Problem, text: bad } });
+    };
+
+    let tmux = version(&ctx.cfg.tmux_bin, "-V");
+    check(
+        tmux.is_some(),
+        format!("{} ({})", tmux.clone().unwrap_or_default(), ctx.cfg.tmux_bin),
+        format!("tmux was not found at {} (install it: brew install tmux)", ctx.cfg.tmux_bin),
+    );
+
+    let claude = version(&ctx.cfg.claude_bin, "--version");
+    check(
+        claude.is_some(),
+        format!("claude {} ({})", claude.clone().unwrap_or_default(), ctx.cfg.claude_bin),
+        format!("claude was not found at {} (set claude_bin in the config)", ctx.cfg.claude_bin),
+    );
+
+    check(
+        !ctx.cfg.accounts.is_empty(),
+        format!("{} accounts in the config", ctx.cfg.accounts.len()),
+        "no accounts in the config (run `clb init --force`)".to_string(),
+    );
+    let now = now_secs();
+    let usage_dir = Path::new(&ctx.cfg.usage_dir);
+    let mut logins = Vec::new();
+    for account in &ctx.cfg.accounts {
+        let logged_in = accounts::logged_in(&ctx.cfg, account);
+        logins.push((account.name.clone(), logged_in));
+        let numbers = usage::read(usage_dir, &account.usage_key, now).line(now);
+        check(
+            logged_in != Some(false),
+            format!("account {}: {} · {numbers}", account.name, if logged_in == Some(true) { "logged in" } else { "login not checked" }),
+            format!("account {} is not logged in (log in with the normal claude command for that account)", account.name),
+        );
+    }
+    check(
+        usage_dir.is_dir(),
+        format!("usage numbers are read from {}", usage_dir.display()),
+        format!("{} does not exist, so no usage numbers can be shown", usage_dir.display()),
+    );
+
+    let private = Config::is_private(&ctx.paths);
+    check(
+        private,
+        format!("{} is private", ctx.paths.config().display()),
+        format!("{} can be read by other users (fix: chmod 600 {})", ctx.paths.config().display(), ctx.paths.config().display()),
+    );
+
+    let mut note = |text: &str| checks.push(Check { level: Level::Note, text: text.to_string() });
+    let tg = &ctx.cfg.telegram;
+    if tg.token.is_empty() {
+        note("Telegram: no bot token yet (put it in the config, then `clb pair`)");
+    } else if tg.chat_id == 0 {
+        note("Telegram: the token is set; run `clb pair` to connect your chat");
+    } else if crate::daemon::service_running(ctx) {
+        note("Telegram: token set, a chat is paired, and the bot is running in the background");
+    } else {
+        note("Telegram: token set and a chat is paired (start the bot with `clb serve`)");
+    }
+    if ctx.paths.lock_flag().exists() {
+        note("the Telegram bot is frozen (`clb unlock`)");
+    }
+    note("if a session cannot open files in Desktop, Documents or Downloads, give Full Disk Access to the terminal app that starts clb (System Settings → Privacy & Security)");
+    Report { checks, logins }
+}
+
+pub fn run(ctx: &Ctx) -> i32 {
+    let report = report(ctx);
+    for check in &report.checks {
+        let label = match check.level {
+            Level::Ok => "ok      ",
+            Level::Problem => "PROBLEM ",
+            Level::Note => "note    ",
+        };
+        println!("{label} {}", check.text);
+    }
+    match report.problems() {
+        0 => {
+            println!("\nall good");
+            0
+        }
+        n => {
+            println!("\n{n} problem(s)");
+            1
+        }
+    }
+}

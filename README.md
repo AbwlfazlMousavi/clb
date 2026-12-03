@@ -1,0 +1,502 @@
+# clb
+
+Run and control Claude Code CLI sessions on this Mac: from the terminal, from a full-screen list,
+from a page in your browser, and from a private Telegram bot.
+
+A session is the real, unmodified `claude` program running inside its own tmux session. clb starts
+it in the folder and under the account you pick, shows what it is doing, types what you send,
+presses the keys you choose, and closes it when you say so.
+
+## What clb does and does not do
+
+- You send every prompt and every key press. clb never starts a turn by itself.
+- You pick the account. The accounts are always listed in the order of the config file. clb never
+  sorts them by usage, never suggests one and never moves work from one account to another.
+- clb never reads, stores or sends a login. It runs `claude` the same way your shell does
+  (`CLAUDE_CONFIG_DIR=<folder> claude`) and never calls Anthropic itself.
+- The usage numbers are the ones Claude itself reports to a status line, written to files by a
+  small status-line script of your own (see "Usage numbers" below). clb only reads those files.
+- Your account settings, hooks and status line are not changed. A session gets a few extra hooks
+  through `--settings`; they only report what happens and cannot decide anything.
+
+Each account clb launches has to be your own account. clb does not change that rule of Anthropic's
+terms; it only launches the logins that already exist on this Mac.
+
+## Install
+
+macOS, with the [Claude Code CLI](https://code.claude.com) installed and logged in.
+
+```sh
+brew tap AbwlfazlMousavi/clb
+brew install clb
+clb init      # writes ~/.clb/config.toml with the logged-in accounts it finds
+clb doctor    # checks tmux, claude, the accounts and the config
+```
+
+Homebrew builds it from source (Rust is needed only while it builds) and installs tmux with it.
+`brew upgrade clb` gets a newer version. Sessions that are already running keep working.
+
+From a checkout instead:
+
+```sh
+brew install tmux rust
+cargo install --path . --root ~/.clb --bin clb --force
+ln -sf ~/.clb/bin/clb ~/.local/bin/clb
+```
+
+### Usage numbers
+
+Claude passes its plan usage to a status-line command (`rate_limits.five_hour` and
+`rate_limits.seven_day`, each with `used_percentage` and `resets_at`). clb reads them from files
+that such a command writes, one per session: `<usage_dir>/<account>/<session>.json`, where
+`usage_dir` is set in the config (default `~/.clb/usage`) and `<account>` is the
+account's `usage_key` (`claude` for `~/.claude`, `claude-account-3` for `~/.claude-account-3`):
+
+```json
+{"seen": 1796295061,
+ "five_hour": {"pct": 32.0, "resets_at": 1796300000, "changed": 1796295000},
+ "seven_day": {"pct": 74.0, "resets_at": 1796468400, "changed": 1796288212}}
+```
+
+Without those files clb works the same; the usage rings are just empty.
+
+## On the Mac
+
+```sh
+clb                                   # the full-screen list
+clb accounts                          # accounts and their latest usage numbers
+clb accounts --rescan                 # add accounts you logged in to since `clb init`
+clb new -a claude3 -p ~/some/project  # start a session in any folder (add --attach to open it at once)
+clb new -a claude -p . -- --model opus --permission-mode plan   # flags after -- go to claude
+clb folder add work ~/some/project    # save that folder under the name `work`
+clb new -a claude3 -p work            # start a session in the saved folder
+clb new -a claude3 -p work/api        # … or in the folder `api` inside it
+clb ls                                # sessions: state, age, folder, last result
+clb ls --others                       # also Claude sessions not started by clb (read only)
+clb ws                                # the workspaces: one per folder that sessions run in
+clb hw                                # how busy this Mac (and a second machine) is: CPU, memory, GPU
+clb usage <id>                        # read Claude's own /usage screen (the Fable weekly limit is only there)
+clb ls -w shop                        # only the sessions of the workspace `shop`
+clb attach <id>                       # the real screen; F12 or Ctrl+\ leaves it running
+clb send <id> fix the failing test    # type text and press Enter
+clb send <id> /compact                # any slash command works, typed as at the keyboard
+clb send <id> --now stop, use the other file   # while Claude works: not queued, sent now (Ctrl+X Ctrl+S)
+clb suggest <id>                      # the next prompt Claude suggests, if it shows one
+clb key <id> down enter               # press keys: 1-9 up down left right enter esc tab stab space bs pgup pgdn
+clb choose <id> 2                     # pick the second choice of the open dialog (with or without numbers)
+clb answer <id> make it purple        # answer Claude's question in your own words ("Type something.")
+clb hints <id> /mo                    # what Claude suggests for a /command (or @file) being typed; --more reads further
+clb screen <id>                       # print the screen (--history 20000: with everything before it)
+clb result <id>                       # the last result in full
+clb cancel <id>                       # stop the running turn (Esc)
+clb close <id>                        # end the Claude process (clb close --all for every session)
+clb rm <id>                           # forget a closed session (clb rm --ended: all of them)
+clb rename <id> login work            # give the session a name of your own (no name: Claude's own again)
+clb resume login work                 # open an ended session again: same conversation, folder, account, name
+clb mode <id>                         # the next permission mode (auto, manual, accept edits, plan)
+clb model <id> sonnet                 # change the model of a running session (no name: show it)
+clb new -a claude3 -p work --continue # go on with the most recent Claude conversation in that folder
+clb new -a claude3 -p work --pick     # choose from Claude's list of earlier conversations there
+```
+
+`<id>` can be the id, the start of it, or the session's name.
+
+### Dialogs, own answers, and Claude's hints
+
+When Claude asks something, the session waits and `clb screen <id>` shows the dialog.
+
+- **A choice**: `clb key <id> 2` presses its number, or `clb choose <id> 2` picks the second choice
+  by its place in the list. `choose` also works for dialogs whose choices have **no numbers**, such
+  as the first one in a new folder ("No, exit" / "Yes, I trust this folder"): clb moves the cursor
+  to the choice, checks on the screen that it is there, and only then presses Enter.
+- **An answer in your own words**: Claude adds the choice "Type something." to its questions.
+  `clb answer <id> <text>` picks it, types your text into it and presses Enter. A dialog without
+  that choice (a permission prompt) is not touched.
+- **Hints**: `clb hints <id> /mo` or `clb hints <id> @src/` prints what Claude itself suggests while
+  that is being typed: its commands, your own commands and skills, files and folders. clb keeps no
+  list of its own. It types the word into the session's input box, reads the list Claude draws
+  above the box, and takes the word out again. Claude shows a few rows at a time and scrolls with
+  the down arrow; `--more` reads further down the same list (up to 15). A name Claude had to cut
+  short on the screen (`…:long-plugin-command`) is not offered, because it cannot be written from
+  what is shown; type such a command yourself.
+
+Text and hint requests are held back while a dialog is open, including Claude's own lists that no
+hook reports (the list of models, the question about a new folder): clb sees those on the screen.
+
+### The Fable limit, and the machines
+
+- **Fable.** Claude reports two limits to its status line: 5 hours and 7 days. Those are the two
+  rings on an account's card. The Fable models have a weekly limit of their own ("Current week
+  (Fable)"), which Claude shows only on its `/usage` screen: no hook, file or status-line field
+  carries it. So it is read from that screen on request: `clb usage <id>`, or the small **⟳** on
+  an account's card. clb opens `/usage` in a session of that account that waits for a prompt, reads
+  the bars, and closes it with Esc. What was read is kept per account in `~/.clb/limits.json` and
+  shown as a third ring, with how long ago it was read. It is never read by itself.
+- **Machines.** `clb hw` and the page's top line show how busy this Mac is: CPU (the load against
+  the number of threads), memory and GPU, read with `sysctl`, `vm_stat` and `ioreg`. A second
+  machine (a build server, a shared dev PC) is shown next to it when `remote_host` in the config
+  names it: it is asked over ssh every 20 seconds with one short read-only command. When ssh lands
+  in a container there, set `remote_ram_gb` to the machine's memory, and `remote_capacity_file` to
+  a file the host writes with lines such as `LOAD1=…`, `MEM_AVAIL_GB=…`, `STATE=…`, `WHY="…"`.
+
+### Workspaces
+
+The sessions that run in the same folder are one workspace. It is named after the folder, or
+after the name the folder was saved under (`clb folder add`). Nothing is stored for it: it is
+there while a session of it is. `clb ws` lists them; `clb ls -w <name>` shows one.
+
+- **Page**: when sessions run in more than one folder, a switch appears above the session list:
+  **All** and one entry per folder, each with its number of sessions and a dot per session in the
+  colour of its state. Choosing one shows that folder's sessions only, goes back to the session
+  you last used there, and puts its folder into the New session form.
+- **Telegram**: the menu gets **◀ ▣ name ▶**. The arrows shift between the workspaces (and "all");
+  the menu and the session list then show that folder's sessions only, a message goes to the
+  workspace's session when it has just one, and New session offers the workspace's folder first.
+  The middle button lists every workspace.
+
+### The whole conversation, send now, suggestions, tables
+
+- **Everything a session printed can be read.** Claude's newer full-screen mode keeps the
+  conversation inside Claude, and the terminal then has no earlier lines at all. So clb starts
+  sessions in Claude's classic screen mode (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`, Claude's own
+  documented switch), where everything it prints stays in the terminal: `clb screen <id> --history
+  20000`, scrolling up on the page, **↑ Earlier** in Telegram. `scrollback = false` in
+  `~/.clb/config.toml` leaves the choice to Claude. A session that does run in the full-screen
+  mode (one started before this, or with `scrollback = false`) is scrolled with Claude's own keys
+  instead: `clb key <id> pgup` / `pgdn` / `top` / `bottom`, and the same as buttons on the page and
+  in Telegram. That scrolls it inside Claude, also for anyone attached.
+- **Send now.** Text sent while Claude is working is queued; Claude takes it after the step it is
+  on. `clb send <id> --now <text>` sends it with Claude's own "send now" keys (Ctrl+X Ctrl+S):
+  Claude takes it, and anything queued before, right away. `clb key <id> now` presses only those
+  keys, for what is queued already.
+- **Claude's suggested next prompt.** Some seconds after a turn Claude shows one, dimmed, in its
+  empty input box. No hook reports it, so clb reads it off the screen: `clb suggest <id>`. The
+  page shows it above the text box (a click puts it there, to change or send); the bot sends it
+  with a button to send it and one to copy it.
+- **Tables.** Claude writes a table in an answer as Markdown. The page's **Last result** draws it
+  as a table. The bot sends such a result as a Telegram *rich message* (`sendRichMessage`, Bot API
+  10.1 and later), in which Telegram draws the table; where that is refused, the table is drawn
+  with fixed-width text in an ordinary message.
+
+### Names, and coming back to a session
+
+A session is listed under the name **Claude itself gives it** once the conversation has a subject
+(clb reads it from the title Claude sets for its terminal). Until then it is listed under the
+saved folder's or the folder's name. `clb rename <id> <name>` gives it a name of your own, and
+`clb rename <id>` with no name takes yours away again. A running session is also renamed inside
+Claude, with Claude's own `/rename`, so Claude's list of conversations and `claude --resume` show
+the same name. If you rename it inside Claude later, that newer name is the one shown.
+
+A closed session stays in `clb ls --all` for 30 days, about as long as Claude keeps a
+conversation. `clb resume <id or name>` opens it again: the same Claude conversation, in the same
+folder, under the same account, with the same name and the flags it was started with.
+`clb rm <id>` forgets one closed session and `clb rm --ended` forgets them all; that only removes
+them from clb's lists, the conversations stay in Claude's own history.
+
+The closed sessions have their own place everywhere, with Resume and Forget on each one:
+**Closed sessions** in the page's list on the left (with "Forget all closed sessions"),
+**Closed sessions** in the Telegram menu (with "Forget all"), and `e` in the full-screen list
+(Enter resumes the selected one, `f` forgets it).
+
+For a conversation that was not started with clb, start a session in its folder with `--continue`
+(the most recent one) or `--pick` (Claude shows its list; choose with the keys).
+
+### Model and mode
+
+`clb mode <id>` goes to Claude's next permission mode, as Shift+Tab does at the keyboard: auto,
+manual (asks before each action), accept edits, plan. `clb mode <id> --show` only says which one
+it is. It is refused while a dialog is open, because there Shift+Tab would answer the dialog.
+
+`clb model <id> <name>` changes the model with Claude's own `/model` (`opus`, `sonnet`, `haiku`, or
+a full model name); `clb send <id> /model` shows Claude's list on the session's screen instead.
+**Claude saves the model you choose as the default for new sessions of that account.** To use a
+model for one session only, start the session with it: `clb new … -- --model sonnet`.
+
+### Saved folders
+
+A session can start in any folder on this Mac. A folder you use often can be kept under a name,
+so you do not type its path again:
+
+```sh
+clb folder add work ~/Projects/work         # save a folder under the name `work`
+clb folder add here                         # save the folder you are in now as `here`
+clb folder ls                               # the saved folders
+clb folder rm work                          # forget the name; the folder itself is not touched
+```
+
+Wherever a folder is asked for, you can then give the name (`work`) or the name and a folder
+inside it (`work/api`). A session started by the name alone is listed under that name, so
+`clb send work …` and `clb attach work` reach it. Text that starts with `/`, `~` or `.` is always
+read as a path, never as a name. A name is one word: letters, digits, `-`, `_` and `.`.
+
+The saved folders are offered in every place a session can be started:
+
+- the full-screen list: after choosing the account, ↑ and ↓ go through the saved and recent
+  folders, Tab completes, Ctrl+S saves the folder in the box under a name;
+- the page: buttons above the folder box, with the folders inside the chosen one listed below it,
+  and a box to save the current folder under a name;
+- Telegram: the saved folders are the first buttons (★), and "Folders inside" lets you go into a
+  folder inside one, level by level, without typing.
+
+`clb --help` lists every command with examples, and `clb <command> --help` explains one command
+with its own examples.
+
+In the full-screen list: `n` new session (account, then folder; Tab completes the path), `Enter`
+opens the selected session (F12 comes back), `s` sends text, `c` stops the turn, `x` closes,
+`r` refreshes, `q` quits.
+
+### States
+
+| State | Meaning |
+|---|---|
+| starting | Launched; the CLI has not reported a session yet. |
+| needs attention | Still not started after 8 seconds. Usually the folder-trust question. |
+| idle | Waiting for a prompt. |
+| busy | A turn is running. |
+| waiting for shell response | The turn is over, but a shell command it started keeps running in the background (also `waiting for 2 shell responses`, `waiting for 2 background tasks`, `waiting for 1 agent`). Claude goes on by itself when it comes back. A prompt can be typed meanwhile. |
+| waiting: … | A dialog is open (permission, question, a picker). |
+| error: … | The turn failed, or `claude` exited with an error (the screen shows why). |
+| ended | The process is gone. For 30 days the last result can be read and the session resumed. |
+
+The state comes from two places. Claude's hooks report a prompt, a dialog and the end of a turn.
+They do not report a shell that keeps running in the background, Claude going on by itself when
+that work comes back, or a turn interrupted at the keyboard. Claude's own status line under its
+input box shows all of that (`· 1 shell ·`, `· esc to interrupt`), so clb reads it there every
+couple of seconds and corrects the state: "idle" becomes "waiting for shell response" or "busy",
+and a "busy" that no longer shows `esc to interrupt` becomes "idle".
+
+While a dialog is open, or while a session is still starting, typed text is refused: Enter after
+it could pick an answer by accident. Look at the screen, answer with keys, or use
+`clb send --force`. clb never answers a dialog by itself, including the folder-trust question.
+
+## The page in your browser
+
+```sh
+clb gui            # serves the page and opens it; Ctrl+C stops it
+clb gui -d         # the same, kept running in the background
+clb gui --stop     # stop serving it
+clb gui --no-open  # only print the link
+```
+
+The **Help** button on the page explains every part of it. The page itself says little: usage is
+drawn as rings, the top line is a bar of the sessions' states with a count per state, each
+workspace has a dot per session, and the words are in tooltips and in Help.
+
+The page shows the accounts with their usage, the sessions, and for the selected session its live
+screen and its last result. From it you can start a session (account, folder, optional name and
+flags), type a prompt or a `/command` (Enter sends, Shift+Enter makes a new line), press keys,
+stop the running turn, close a session and forget an ended one. Persian text is shown correctly.
+
+Everything a `clb` command does can be done on the page (a test fails if a command is ever added
+without its place there):
+
+| In a terminal | On the page |
+|---|---|
+| `clb doctor`, `clb accounts --check` | **Check**: the same checks, and "not logged in" on an account's card |
+| `clb init`, `clb accounts --rescan` | **Check → Look for new accounts** (adds accounts you logged in to later; changes nothing else) |
+| `clb accounts`, `clb ls`, `clb ls --all`, `clb ls --others` | the account cards (usage as two rings), the session list, **Ended**, **Not started by clb** |
+| `clb ws`, `clb ls -w` | the workspace switch above the session list |
+| `clb hw` | the two machines in the top line: three bars each for CPU, memory and GPU |
+| `clb usage` | **⟳** on an account's card; the Fable limit then shows as a third ring |
+| `clb new` with `--name`, flags after `--`, `--attach` | **New session**, with "Also open it in a Terminal window" |
+| `clb attach` | **Open in Terminal**: the real screen in a Terminal window |
+| `clb send`, `clb send --force`, `clb send --now` | the text box, **Send anyway**, **Send now** while the session is busy (also Ctrl+Enter / ⌘+Enter) |
+| `clb suggest` | "Claude suggests: …" above the text box; a click puts it into the box |
+| `clb key` | the keys under the screen, **More keys** for 5–9, 0, PgUp, PgDn, or click the screen and use the keyboard |
+| `clb choose` | the open dialog's own choices as buttons under the screen, in Claude's words (also for choices without numbers) |
+| `clb answer` | the text box while a question is open: the button says **Answer**, and the text goes into "Type something." |
+| `clb hints`, `clb hints --more` | the list above the text box while you write a word that starts with `/` or `@`, anywhere in your text; choosing from it puts the choice into the text in place of that word; **More…** reads further |
+| `clb screen`, `clb screen --history` | the live screen; scroll to its top for earlier lines, or **Earlier lines** (up to "all"); **Start / ↑ Earlier / ↓ Later / Latest** for a session in Claude's full-screen mode |
+| `clb result`, `clb cancel`, `clb close`, `clb close --all`, `clb rm` | **Last result**, **Stop turn**, **Close**, **Close all**, **Forget** |
+| `clb rename`, `clb resume` | **Rename** next to the session's name, **Resume** on a closed session |
+| `clb rm`, `clb rm --ended` | **Forget** on a closed session, **Forget all closed sessions** |
+| `clb mode`, `clb model` | **Next mode** and **Change model**, under the session's folder |
+| `clb new --continue`, `clb new --pick` | **Conversation** in the New session form |
+| `clb folder add / ls / rm` | the saved-folder buttons and **Save folder** in the New session form |
+| `clb serve -d`, `clb stop`, `clb pair`, `clb lock`, `clb unlock` | **Telegram**: save the token and proxy, pair, start, stop, lock, unlock |
+| `clb gui --stop` | **Check → Stop serving this page** |
+| `clb --version`, `clb --help` | the version next to the title, **Help** |
+
+**Keyboard, search, colours.** With **Keyboard to the screen** on (Settings, or the **Keys**
+switch above the screen; on by default) the arrow keys, Tab, Shift+Tab, Space, PgUp and PgDn go to
+the session while you are not typing in a field; with the screen clicked, Enter, Esc, Backspace and
+the digits go there too. **Search** in the top line narrows the session list (id, name, account,
+model, state, folder, last result). Each folder has a colour: the line on its sessions' cards and
+its name on them. Each workspace in the switch has a **+** that starts a session in its folder,
+asking only for the account and a name. Whether "Closed sessions" is folded is kept (in
+`~/.clb/ui.json`, with the keyboard setting) until you change it; Resume and Forget show under a
+closed session once you click it.
+
+**Snippets.** Text you use often (a prompt, a path, a credential) can be saved once under a name.
+The names are small chips above the text box: a click puts that snippet into your text where the
+caret is, or in place of what is selected. The **+** chip adds, changes and removes them. They are
+kept in `~/.clb/snippets.json`, readable by you only, and a session cannot read that folder. A
+snippet marked **Secret** is never shown on the page, and clb's own records of what was sent
+(`events.jsonl`) hold its name in place of its text. What you put into a prompt is still sent to
+Claude like anything else you write, and Claude may repeat it in an answer.
+
+It follows the same rules as everything else in clb:
+
+- While a dialog is open, text is not typed. The page keeps it and offers "Send anyway", which
+  asks once more.
+- A key press counts only for the screen you were looking at. If the screen changed in the
+  meantime, nothing is pressed and the new screen is shown.
+- Accounts are listed in the config's order, and none is chosen for you.
+- A flag that switches the permission prompts off (`--dangerously-skip-permissions`,
+  `--permission-mode bypassPermissions`, `--mcp-config`, `--plugin-*`, `--channels`,
+  `--remote-control`) is used only after you confirm it in a dialog. The Telegram bot never
+  accepts these.
+
+How it is kept private:
+
+- The server listens on `127.0.0.1` only. Nothing outside this Mac can connect to it.
+- Every action needs a key that exists only in the link `clb gui` opens. The key is in the part of
+  the link after `#`, which a browser never sends anywhere; the page removes it from the address
+  bar and keeps it for that tab only. A new key is made every time the page is started, so an old
+  link stops working.
+- The key is sent in a request header and the server checks where each request comes from, so
+  another web site open in your browser cannot use the page.
+- The page loads nothing from the internet, and everything that comes from a session is shown as
+  plain text.
+
+Open the page with `clb gui` each time, not from a bookmark. If the page says it needs its link,
+run `clb gui` again.
+
+## Telegram
+
+All of this can also be done in the page's **Telegram** panel instead of the terminal.
+
+1. In Telegram, talk to `@BotFather`: `/newbot`, then copy the token. In BotFather also turn off
+   "Allow Groups" and inline mode for the bot.
+2. Put the token in `~/.clb/config.toml` under `[telegram]` yourself. The file must stay private
+   (`chmod 600`); clb refuses to run the bot otherwise.
+3. `clb pair` prints a code. Send that code to your bot. That chat becomes the only chat the bot
+   listens to.
+4. `clb serve` runs the bot in the terminal (Ctrl+C stops it). `clb serve -d` keeps it running in
+   the background; `clb stop` ends it. Sessions keep running either way.
+
+If Telegram cannot be reached from your network, set `proxy` in the config
+(`socks5://host:port` or `http://host:port`). It is used for Telegram only.
+
+Using the bot. Nothing has to be typed as a command; everything has a button:
+
+- **The buttons at the bottom of the chat** are always there: Sessions, New session, Screen, Stop,
+  Closed, Menu. The same things are behind Telegram's menu button next to the text box (`/menu`,
+  `/sessions`, `/newsession`, `/closed`, `/screen`, `/stop`, `/accounts`, `/guide`). The command
+  list is set for your chat only.
+- **Menu** shows an overview with one short row per open session (state, id, account, name) and
+  keeps that message up to date by itself for 30 minutes; a button with each session's id opens
+  it. Below it: Sessions, New session, Closed sessions, Accounts, Guide and Lock.
+- **New session**: pick the account (its usage numbers are on the button), pick a saved or recent
+  folder or type a path, then Start.
+- **Talking to Claude**: open a session (tap its id) and write. Opening a session is choosing to
+  work in it: your messages are typed into it for the next 30 minutes of use. With only one session
+  open you do not have to open it first. Replying to one of a session's messages always types into
+  that session. Screen and Stop at the bottom act on the same session.
+- **When Claude asks something** you get its screen with one button per choice, in Claude's own
+  words ("1. Yes", "2. Blue", or "Yes, I trust this folder" for a dialog without numbers). If the
+  question has the choice "Type something.", you can instead just send a message: it is written as
+  your own answer. Under the choices are ↑ ↓ Enter Esc; **More keys** shows every key.
+  Buttons belong to the screen they were sent with: a button from an older screen presses nothing
+  and shows you the current screen.
+- **/ Commands** and **@ Files** on a session's card show what Claude itself suggests (see
+  "Dialogs, own answers, and Claude's hints" above). Tap a command to run it. Tap a folder to look
+  inside it; tap a file and it is put in front of your next message as `@path`. **More…** reads
+  further down Claude's list; one word sent right after opening the list searches it.
+- **Inside your own text**: write `@` and the start of a file name anywhere in a message
+  (`fix @mai please`), or start a message with `/` and the start of a command (`/comp`). Telegram
+  cannot show hints while you type, so the bot does it when the message arrives: if that word is
+  not complete, the message waits and you get Claude's suggestions for it as buttons. Tap one and
+  it is put into your text in place of the word (a folder shows what is inside it next), then the
+  text is sent. **Send as written** sends it unchanged, **Do not send** drops it. A file that
+  exists, a command Claude knows, and a word Claude suggests nothing for go straight through.
+- Every other message is typed as it is, so `/compact`, `/usage` and every other Claude command
+  also work when typed. To type something exactly as it is, or a command the bot uses itself,
+  double the slash: `//menu`.
+- **While Claude works**, the message under your prompt ("· sent") shows what the session is doing
+  (the last lines above Claude's input box) and updates itself every few seconds, with **Stop
+  turn** and **Screen** under it; when the work is over it says how long it took. A message you
+  send meanwhile is queued, and its **Send it now** button makes Claude take it right away.
+- When a turn ends you get the result; a table in it is drawn as a table. Some seconds later, if
+  Claude suggests a next prompt, you get it with **▶ Send it** and **Copy it, to change it first**.
+- **Screen** messages are never cut off, and **↑ Earlier** / **↓ Later** / **Latest** under them
+  go through everything the session printed.
+- A session's card also has Full result, Stop turn and Close, **Rename** (send the new name as the
+  next message; `-` goes back to Claude's own name), **Model** (Claude's list of models, answered
+  with the buttons) and **Next mode**.
+- **Closed sessions** (in the menu and in Sessions) lists what was closed in the last 30 days.
+  Each one has its own **Resume**, **Result** and **Forget** button there, and **Forget all**
+  empties the list after a yes.
+- When starting a session, "Continue the last one" and "Pick an earlier one" open an earlier
+  Claude conversation of that folder instead of a new one.
+- Nothing is sent for a session while a terminal is attached to it on the Mac.
+
+A **Telegram Mini App** (the page opened inside Telegram) is not part of clb. Telegram only opens
+Mini Apps from a public `https://` address, and clb's page listens on this Mac only, on purpose.
+See "The page in your browser" for why.
+
+What the bot ignores, without answering: any other chat, groups, forwarded messages, messages sent
+through other bots, edited messages, anything that is not text, and messages older than 90 seconds
+(so nothing that queued up while the Mac was asleep or the bot was off gets typed later).
+
+From Telegram these `claude` flags are refused: `--dangerously-skip-permissions`,
+`--permission-mode bypassPermissions`, `--mcp-config`, `--plugin-*`, `--channels`,
+`--remote-control`. Use them on the Mac itself: `clb new` in a terminal, or the page (which asks
+you to confirm).
+
+**Lock** freezes the bot. Only `clb unlock` on the Mac turns it back on.
+
+### Before you rely on it
+
+- Turn on two-step verification in Telegram. Whoever controls your Telegram account controls these
+  sessions, and a session can run commands on the Mac.
+- Results and screens you receive are stored on Telegram's servers. Do not send secrets through
+  the bot.
+- If a session cannot open files in Desktop, Documents or Downloads, give Full Disk Access to the
+  terminal app that starts clb.
+
+## Files
+
+| Path | What |
+|---|---|
+| `~/.clb/config.toml` | Accounts, sizes, the bot token and the paired chat (mode 0600). |
+| `~/.clb/run/tmux.sock`, `~/.clb/tmux.conf` | clb's private tmux server. Your own tmux is not touched. |
+| `~/.clb/sessions/<id>/meta.json` | How the session was started. |
+| `~/.clb/sessions/<id>/settings.json` | The extra hooks for this session. |
+| `~/.clb/sessions/<id>/events.jsonl` | What happened: hook reports and every action clb took. |
+| `~/.clb/locked` | Exists while the bot is locked. |
+| `~/.clb/run/gui.json` | Where the page is served and its key, while it is running (mode 0600). |
+| `~/.clb/recent.json` | The folders sessions were started in most recently. |
+| `~/.clb/folders.json` | The folders saved under a name. |
+| `~/.clb/limits.json` | What was last read from Claude's `/usage` screen, per account. |
+| `~/.clb/snippets.json` | The saved snippets (mode 0600). |
+
+A session is denied read and edit access to `~/.clb` (where the bot token is).
+
+Read only: the usage files (`usage_dir`). Never touched: the accounts' `settings.json`,
+`.claude.json`, credentials and the Keychain.
+
+## Tests
+
+```sh
+cargo test
+```
+
+The tests use a real tmux server on a private socket, a stand-in for the CLI
+(`src/bin/fake-claude.rs`), a fake Telegram server on localhost and the page's own server. They
+start no real Claude session and use no plan usage.
+
+The page itself can be checked in a real browser. This needs Google Chrome and Node 22 or newer;
+a headless Chrome with its own empty profile clicks through the page against the stand-in CLI:
+
+```sh
+cargo build && sh tests/browser-check.sh
+```
+
+## Remove
+
+```sh
+clb close --all; clb stop; clb gui --stop
+brew uninstall clb && brew untap AbwlfazlMousavi/clb   # or: rm ~/.local/bin/clb
+rm -rf ~/.clb
+```
