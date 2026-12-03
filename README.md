@@ -28,6 +28,7 @@ macOS, with the [Claude Code CLI](https://code.claude.com) installed and logged 
 
 ```sh
 brew tap AbwlfazlMousavi/clb
+brew trust --formula abwlfazlmousavi/clb/clb   # Homebrew 7 and later ask for this once
 brew install clb
 clb init      # writes ~/.clb/config.toml with the logged-in accounts it finds
 clb doctor    # checks tmux, claude, the accounts and the config
