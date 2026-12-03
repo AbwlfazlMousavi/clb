@@ -12,6 +12,31 @@ pub fn now_secs() -> u64 {
     now_ms() / 1000
 }
 
+/// clb's own path, as other programs are to call it later: hooks in a session's settings, the
+/// commands of the bot and of the page. Installed by Homebrew, the program lies in a folder of
+/// its version (`<prefix>/Cellar/clb/0.1.1/bin/clb`), which `brew upgrade` removes; the stable
+/// `<prefix>/opt/clb/bin/clb` is used then, so running sessions keep working after an upgrade.
+pub fn own_path() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    Ok(stable_path(&exe))
+}
+
+/// `<prefix>/Cellar/clb/<version>/bin/clb` becomes `<prefix>/opt/clb/bin/clb` when that exists.
+pub fn stable_path(exe: &Path) -> PathBuf {
+    let parts: Vec<&std::ffi::OsStr> = exe.iter().collect();
+    let at = parts.windows(2).position(|w| w[0] == "Cellar" && w[1] == "clb");
+    if let Some(at) = at {
+        let prefix: PathBuf = parts[..at].iter().collect();
+        let rest: PathBuf = parts[at + 3..].iter().collect();
+        let stable = prefix.join("opt").join("clb").join(rest);
+        if stable.exists() {
+            return stable;
+        }
+    }
+    exe.to_path_buf()
+}
+
 pub fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
 }
@@ -102,6 +127,23 @@ pub fn sleep_ms(ms: u64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_homebrew_install_is_called_through_its_stable_path() {
+        let root = tempfile::tempdir().unwrap();
+        let cellar = root.path().join("Cellar/clb/0.1.1/bin");
+        std::fs::create_dir_all(&cellar).unwrap();
+        std::fs::write(cellar.join("clb"), "").unwrap();
+        // Without the stable link the path stays as it is.
+        assert_eq!(stable_path(&cellar.join("clb")), cellar.join("clb"));
+        let opt = root.path().join("opt/clb/bin");
+        std::fs::create_dir_all(&opt).unwrap();
+        std::fs::write(opt.join("clb"), "").unwrap();
+        assert_eq!(stable_path(&cellar.join("clb")), opt.join("clb"));
+        // Anything that is not in a Cellar stays as it is.
+        assert_eq!(stable_path(std::path::Path::new("/Users/x/.clb/bin/clb")), std::path::PathBuf::from("/Users/x/.clb/bin/clb"));
+        assert_eq!(stable_path(std::path::Path::new("/opt/x/Cellar/other/1.0/bin/clb")), std::path::PathBuf::from("/opt/x/Cellar/other/1.0/bin/clb"));
+    }
+
     use super::*;
 
     #[test]

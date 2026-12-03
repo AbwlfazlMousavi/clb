@@ -1101,7 +1101,7 @@ pub fn open_in_terminal(ctx: &Ctx, id: &str) -> Result<PathBuf> {
             }
         }
     }
-    let exe = std::env::current_exe()?;
+    let exe = crate::util::own_path()?;
     let script = format!(
         "#!/bin/sh\n# Opens the clb session {id} in this window. Written by clb; it can be deleted.\nexec /usr/bin/env CLB_HOME={} {} attach {id}\n",
         crate::util::shell_quote(&ctx.paths.home.display().to_string()),

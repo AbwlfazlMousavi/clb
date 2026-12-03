@@ -243,7 +243,7 @@ fn start_detached(ctx: &Ctx, options: &Options) -> Result<i32> {
     if tmux.has_session(SESSION) {
         let _ = tmux.kill_session(SESSION);
     }
-    let exe = std::env::current_exe()?;
+    let exe = crate::util::own_path()?;
     let argv = vec![
         "/usr/bin/env".to_string(),
         format!("CLB_HOME={}", ctx.paths.home.display()),

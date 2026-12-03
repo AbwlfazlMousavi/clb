@@ -210,8 +210,7 @@ pub fn launch(ctx: &Ctx, req: NewSession) -> Result<SessionMeta> {
     std::fs::create_dir_all(&dir)?;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
 
-    let exe = std::env::current_exe().context("cannot find clb's own path")?;
-    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    let exe = crate::util::own_path().context("cannot find clb's own path")?;
     let settings_path = dir.join("settings.json");
     let settings = session_settings(&exe.display().to_string(), &dir, &ctx.paths.home);
     write_private(&settings_path, &serde_json::to_string_pretty(&settings)?)?;

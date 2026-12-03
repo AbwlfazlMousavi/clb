@@ -133,7 +133,7 @@ pub fn start_service(ctx: &Ctx) -> Result<bool> {
     if tmux.has_session(SERVICE) {
         let _ = tmux.kill_session(SERVICE);
     }
-    let exe = std::env::current_exe()?;
+    let exe = crate::util::own_path()?;
     let argv = vec![
         "/usr/bin/env".to_string(),
         format!("CLB_HOME={}", ctx.paths.home.display()),
