@@ -19,10 +19,15 @@ impl Drop for Service {
 }
 
 fn serve(env: &Env) -> Service {
+    serve_with(env, &[])
+}
+
+fn serve_with(env: &Env, vars: &[(&str, &str)]) -> Service {
     let log = std::fs::File::create(env.home.path().join("serve.log")).unwrap();
     let child = Command::new(CLB)
         .arg("serve")
         .env("CLB_HOME", env.home.path())
+        .envs(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())))
         .stdin(Stdio::null())
         .stdout(log.try_clone().unwrap())
         .stderr(log)
@@ -1094,4 +1099,104 @@ fn workspaces_in_the_bot() {
     let (_, menu) = tg.wait_text(mark, "3 open sessions");
     tg.press(&button(&menu, "◀"));
     tg.wait(mark, "the last workspace", |m, b| m == "editMessageText" && b["text"].as_str().map_or(false, |t| t.contains("<b>shop</b> · 2 open sessions")));
+}
+
+#[test]
+fn every_account_in_the_bot() {
+    let tg = FakeTelegram::start();
+    let env = Env::with(tg.port, 4);
+    // A pretend home folder: the default account, and a logged-out ~/.claude-account-2 with its command.
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join(".claude")).unwrap();
+    std::fs::create_dir(home.path().join(".claude-account-2")).unwrap();
+    std::fs::write(home.path().join(".claude-account-2/logged-out"), "").unwrap();
+    std::fs::write(home.path().join(".zshrc"), "claude2() {\n  CLAUDE_CONFIG_DIR=\"$HOME/.claude-account-2\" claude \"$@\"\n}\n").unwrap();
+    let home_dir = home.path().display().to_string();
+    // Nothing is really opened by the tests: no Terminal window.
+    let _service = serve_with(&env, &[("HOME", &home_dir), ("SHELL", "/bin/zsh"), ("ZDOTDIR", ""), ("FAKE_CLAUDE_EMAIL", "me@example.com"), ("CLB_OPEN", "/usr/bin/true")]);
+    tg.wait_text(0, "is running on the Mac");
+    let config = || std::fs::read_to_string(env.home.path().join("config.toml")).unwrap();
+    let labels = |message: &Value| -> Vec<String> {
+        message["reply_markup"]["inline_keyboard"].as_array().unwrap().iter().flat_map(|row| row.as_array().unwrap().iter().map(|b| b["text"].as_str().unwrap().to_string())).collect()
+    };
+
+    // Accounts, then every account on the Mac: shown or hidden, its command, folder and login.
+    let mark = tg.mark();
+    tg.text("/accounts");
+    let (_, accounts) = tg.wait_text(mark, "<b>Accounts</b>");
+    tg.press(&button(&accounts, "All accounts"));
+    let (_, all) = tg.wait_text(mark, "Claude accounts on the Mac");
+    let text = all["text"].as_str().unwrap();
+    assert!(text.contains("✅ <b>main</b> · <code>claude</code> · <code>~/.claude</code>") && text.contains("logged in · me@example.com · Max 20x"), "{text}");
+    assert!(text.contains("⬜ <b>claude2</b> · <code>claude2</code> · <code>~/.claude-account-2</code>") && text.contains("not logged in"), "{text}");
+    assert!(labels(&all).iter().any(|l| l == "🔑 Log in claude2 on the Mac"), "{:?}", labels(&all));
+
+    // A tap shows claude2 in clb (it is added to the config) and hides `second`.
+    let mark = tg.mark();
+    tg.press(&button(&all, "⬜ claude2"));
+    let (_, all) = tg.wait_text(mark, "<b>claude2</b> is shown in clb.");
+    assert!(all["text"].as_str().unwrap().contains("✅ <b>claude2</b>"));
+    assert!(config().contains("name = \"claude2\""));
+    let mark = tg.mark();
+    tg.press(&button(&all, "✅ second"));
+    tg.wait_text(mark, "<b>second</b> is hidden in clb.");
+    assert!(config().contains("hidden = true"));
+    // A new session is not offered under a hidden account.
+    let mark = tg.mark();
+    tg.text("/newsession");
+    let (_, pick) = tg.wait_text(mark, "Which account?");
+    let offered: Vec<String> = labels(&pick).into_iter().filter(|l| l.contains(" — ")).map(|l| l.split(" — ").next().unwrap().to_string()).collect();
+    assert_eq!(offered, ["main", "claude2"]);
+    // A change made on the Mac reaches the bot by itself.
+    assert!(env.command(&["accounts", "show", "second"]).env("HOME", &home_dir).output().unwrap().status.success());
+    let mark = tg.mark();
+    tg.text("/newsession");
+    let (_, pick) = tg.wait_text(mark, "Which account?");
+    assert!(labels(&pick).iter().any(|l| l.starts_with("second — ")), "{:?}", labels(&pick));
+
+    // A new account under the next free name.
+    let mark = tg.mark();
+    tg.text("/accounts");
+    let (_, accounts) = tg.wait_text(mark, "<b>Accounts</b>");
+    tg.press(&button(&accounts, "New account"));
+    let (_, ask) = tg.wait_text(mark, "<b>New account</b> · <b>claude3</b>");
+    assert!(ask["text"].as_str().unwrap().contains("<code>~/.claude-account-3</code>, the command <code>claude3</code> in <code>~/.zshrc</code>"));
+    tg.press(&button(&ask, "Create claude3"));
+    let (_, made) = tg.wait_text(mark, "<b>claude3</b> is added");
+    assert!(home.path().join(".claude-account-3").is_dir());
+    assert!(std::fs::read_to_string(home.path().join(".zshrc")).unwrap().contains("claude3() {"));
+    assert!(config().contains("name = \"claude3\""));
+    // Its login opens in a Terminal window on the Mac.
+    let mark = tg.mark();
+    tg.press(&button(&made, "🔑 Log in claude3"));
+    tg.wait_text(mark, "Claude's login for <b>claude3</b> is open in a Terminal window on the Mac");
+    assert!(std::fs::read_to_string(env.home.path().join("run/login-claude3.command")).unwrap().contains("accounts login claude3"));
+
+    // A name of one's own; one that cannot be a name is asked for again.
+    let mark = tg.mark();
+    tg.text("/accounts");
+    let (_, accounts) = tg.wait_text(mark, "<b>Accounts</b>");
+    tg.press(&button(&accounts, "New account"));
+    let (_, ask) = tg.wait_text(mark, "<b>New account</b>");
+    tg.press(&button(&ask, "Another name"));
+    tg.wait_text(mark, "Send the new account's name");
+    tg.text("not a name");
+    tg.wait_text(mark, "cannot be a name");
+    tg.text("work");
+    let (_, ask) = tg.wait_text(mark, "<b>New account</b> · <b>work</b>");
+    tg.press(&button(&ask, "Create work"));
+    tg.wait_text(mark, "<b>work</b> is added");
+    assert!(home.path().join(".claude-account-work").is_dir());
+    // And one that is taken is refused, with nothing changed.
+    let mark = tg.mark();
+    tg.text("/accounts");
+    let (_, accounts) = tg.wait_text(mark, "<b>Accounts</b>");
+    tg.press(&button(&accounts, "New account"));
+    let (_, ask) = tg.wait_text(mark, "<b>New account</b>");
+    tg.press(&button(&ask, "Another name"));
+    tg.wait_text(mark, "Send the new account's name");
+    tg.text("work");
+    let (_, ask) = tg.wait_text(mark, "<b>New account</b> · <b>work</b>");
+    tg.press(&button(&ask, "Create work"));
+    tg.wait_text(mark, "Not added: there is already an account named work");
 }

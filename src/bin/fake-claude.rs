@@ -21,7 +21,13 @@
 //!   list to pick from (1, 2 or Esc);
 //! - `--resume <id>` and `--continue` report the conversation as resumed; `--resume` alone first
 //!   shows a list to pick from (Enter);
-//! - `auth status`, `agents --json` and `--version` answer like the CLI.
+//! - `auth status`, `agents --json` and `--version` answer like the CLI. `auth status` says the
+//!   account is logged in as `FAKE_CLAUDE_EMAIL` (Max 20x) when that is set, and logged out when
+//!   `FAKE_CLAUDE_LOGGED_OUT` is set or the config folder has a file `logged-out` in it;
+//! - `auth login` writes the config folder it was given into `FAKE_CLAUDE_LOGINS` (when set) and
+//!   takes the `logged-out` file away;
+//! - a paste that is only the path of a picture becomes `[Image #N]` in its input box, as in the
+//!   CLI (a picture dropped into its terminal arrives that way).
 //!
 //! `FAKE_CLAUDE_TRUST=1` shows a trust question first; no hook runs until it is answered.
 
@@ -66,6 +72,10 @@ struct Fake {
     log: std::fs::File,
     line: Vec<u8>,
     pasting: bool,
+    /// Where the paste that is coming in started in `line`.
+    paste_start: usize,
+    /// How many pictures were attached (`[Image #N]`).
+    images: usize,
     /// The row of the suggestion list the cursor is on. A list of commands starts with its first
     /// row marked; a list of files starts with none (the first ↓ marks the first).
     marked: Option<usize>,
@@ -145,6 +155,20 @@ impl Fake {
                     let _ = child.wait();
                 }
             }
+        }
+    }
+
+    /// A paste that is only the path of a picture (spaces escaped, as a terminal pastes a dropped
+    /// file) is attached, as the CLI does: `[Image #N]` takes its place in the input box.
+    fn attach_pasted_image(&mut self) {
+        let start = self.paste_start.min(self.line.len());
+        let pasted = String::from_utf8_lossy(&self.line[start..]).replace("\\ ", " ");
+        let path = std::path::Path::new(pasted.trim());
+        let picture = matches!(path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("png" | "jpg" | "jpeg" | "gif" | "webp"));
+        if path.is_absolute() && picture && path.is_file() {
+            self.images += 1;
+            self.line.truncate(start);
+            self.line.extend_from_slice(format!("[Image #{}]", self.images).as_bytes());
         }
     }
 
@@ -655,10 +679,12 @@ impl Fake {
                     escape.clear();
                 } else if escape.as_slice() == b"\x1b[200~" {
                     self.pasting = true;
+                    self.paste_start = self.line.len();
                     escape.clear();
                 } else if escape.as_slice() == b"\x1b[201~" {
                     self.pasting = false;
                     escape.clear();
+                    self.attach_pasted_image();
                     self.prompt();
                 } else if escape.len() >= 2 && (escape[1] != b'[' || (escape.len() > 2 && (0x40..=0x7e).contains(&b))) {
                     escape.clear();
@@ -726,8 +752,29 @@ fn main() {
             return;
         }
         ["auth", "status", ..] => {
-            println!("{{\"loggedIn\":true,\"authMethod\":\"fake\"}}");
-            std::process::exit(if std::env::var("FAKE_CLAUDE_LOGGED_OUT").is_ok() { 1 } else { 0 });
+            let folder = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default();
+            let out = std::env::var("FAKE_CLAUDE_LOGGED_OUT").is_ok() || (!folder.is_empty() && std::path::Path::new(&folder).join("logged-out").exists());
+            if out {
+                println!("{{\"loggedIn\":false,\"authMethod\":\"none\"}}");
+                std::process::exit(1);
+            }
+            match std::env::var("FAKE_CLAUDE_EMAIL") {
+                Ok(email) => println!("{}", json!({"loggedIn": true, "authMethod": "claude.ai", "email": email, "subscriptionType": "max", "planTier": "max_20x"})),
+                Err(_) => println!("{{\"loggedIn\":true,\"authMethod\":\"fake\"}}"),
+            }
+            return;
+        }
+        ["auth", "login", ..] => {
+            let folder = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default();
+            if let Ok(log) = std::env::var("FAKE_CLAUDE_LOGINS") {
+                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
+                writeln!(file, "{folder}").unwrap();
+            }
+            if !folder.is_empty() {
+                let _ = std::fs::remove_file(std::path::Path::new(&folder).join("logged-out"));
+            }
+            println!("fake login done");
+            return;
         }
         ["agents", "--json"] => {
             println!("[]");
@@ -780,6 +827,8 @@ fn main() {
         log,
         line: Vec::new(),
         pasting: false,
+        paste_start: 0,
+        images: 0,
         marked: None,
         suggestion: None,
         unread: None,

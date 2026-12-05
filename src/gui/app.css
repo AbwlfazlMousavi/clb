@@ -1,78 +1,79 @@
-/* clb's page. Frosted glass over a warm, soft backdrop. Everything is drawn with CSS alone:
-   the page loads no fonts, images or code from anywhere else. */
+/* clb's page: a calm, neutral product look. Solid surfaces, hairline borders, one quiet accent.
+   Everything is drawn with CSS alone: the page loads no fonts, images or code from anywhere else. */
 
 :root {
   color-scheme: light dark;
 
-  /* ink on paper */
-  --text: #2b2620;
-  --muted: #6b6257;
-  --bg: #ece7e0;
+  /* text and the page */
+  --text: #1c1c1f;
+  --muted: #6b6b74;
+  --bg: #f4f4f5;
 
-  /* glass: how much of the backdrop shows through */
-  --glass: rgb(255 255 255 / 0.46);
-  --glass-strong: rgb(255 255 255 / 0.74);
-  --glass-soft: rgb(255 255 255 / 0.36);
-  --sheen: linear-gradient(140deg, rgb(255 255 255 / 0.42), rgb(255 255 255 / 0) 46%);
-  --edge: rgb(255 255 255 / 0.8);
-  --line: rgb(64 46 28 / 0.13);
-  --lift: 0 1px 0 rgb(255 255 255 / 0.7) inset, 0 14px 34px -16px rgb(84 56 26 / 0.32);
-  --lift-small: 0 1px 0 rgb(255 255 255 / 0.7) inset, 0 4px 12px -6px rgb(84 56 26 / 0.25);
-  --frost: blur(22px) saturate(165%);
+  /* surfaces: panels, cards inside them, and controls (buttons, fields, dialogs) */
+  --glass: #ffffff;
+  --glass-strong: #ffffff;
+  --glass-soft: #fafafa;
+  --sheen: none;
+  --edge: #e4e4e7;
+  --line: rgb(0 0 0 / 0.09);
+  --lift: 0 1px 2px rgb(0 0 0 / 0.04);
+  --lift-small: 0 1px 1px rgb(0 0 0 / 0.03);
+  --frost: none;
 
-  /* one warm accent, and four quiet signal colours */
-  --accent: #c2522f;
-  --accent-text: #fffaf5;
-  --accent-soft: rgb(194 82 47 / 0.14);
-  --ok: #2c7548;
-  --ok-bg: rgb(44 117 72 / 0.14);
-  --busy: #1c6a86;
-  --busy-bg: rgb(28 106 134 / 0.14);
-  --warn: #8d5b00;
-  --warn-bg: rgb(222 160 30 / 0.2);
-  --bad: #ad3229;
-  --bad-bg: rgb(173 50 41 / 0.12);
-  --quiet-bg: rgb(64 46 28 / 0.07);
+  /* one accent, and four signal colours */
+  --accent: #b9583a;
+  --accent-text: #ffffff;
+  --accent-soft: rgb(185 88 58 / 0.1);
+  --ok: #1f7a4d;
+  --ok-bg: rgb(31 122 77 / 0.1);
+  --busy: #1d6fa3;
+  --busy-bg: rgb(29 111 163 / 0.1);
+  --warn: #8f5f00;
+  --warn-bg: rgb(214 152 20 / 0.14);
+  --bad: #b4342a;
+  --bad-bg: rgb(180 52 42 / 0.09);
+  --quiet-bg: rgb(0 0 0 / 0.045);
 
   /* kept for the parts that are named after them */
   --panel: var(--glass-strong);
   --raised: var(--glass-soft);
 
-  --screen-bg: rgb(27 23 26 / 0.92);
-  --screen-text: #ede6da;
-  --radius: 18px;
-  --radius-small: 12px;
+  --screen-bg: #18181b;
+  --screen-text: #e4e4e7;
+  --screen-edge: rgb(0 0 0 / 0.12);
+  --radius: 14px;
+  --radius-small: 10px;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --round: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Segoe UI", "Vazirmatn", Tahoma, sans-serif;
+  --round: -apple-system, BlinkMacSystemFont, "Segoe UI", "Vazirmatn", Tahoma, sans-serif;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --text: #f2ebe1;
-    --muted: #b4a99b;
-    --bg: #131116;
-    --glass: rgb(255 255 255 / 0.06);
-    --glass-strong: rgb(255 255 255 / 0.115);
-    --glass-soft: rgb(255 255 255 / 0.045);
-    --sheen: linear-gradient(140deg, rgb(255 255 255 / 0.075), rgb(255 255 255 / 0) 46%);
-    --edge: rgb(255 255 255 / 0.16);
-    --line: rgb(255 255 255 / 0.11);
-    --lift: 0 1px 0 rgb(255 255 255 / 0.09) inset, 0 18px 44px -18px rgb(0 0 0 / 0.7);
-    --lift-small: 0 1px 0 rgb(255 255 255 / 0.09) inset, 0 6px 14px -8px rgb(0 0 0 / 0.6);
-    --frost: blur(26px) saturate(150%);
-    --accent: #ff8d68;
-    --accent-text: #2a1108;
-    --accent-soft: rgb(255 141 104 / 0.18);
-    --ok: #86d6a0;
-    --ok-bg: rgb(134 214 160 / 0.15);
-    --busy: #83cbe3;
-    --busy-bg: rgb(131 203 227 / 0.15);
-    --warn: #f2c56f;
-    --warn-bg: rgb(242 197 111 / 0.16);
-    --bad: #ff9c92;
-    --bad-bg: rgb(255 156 146 / 0.15);
-    --quiet-bg: rgb(255 255 255 / 0.07);
-    --screen-bg: rgb(6 6 9 / 0.66);
+    --text: #ececef;
+    --muted: #8e8e98;
+    --bg: #0c0c0e;
+    --glass: #131315;
+    --glass-strong: #1c1c1f;
+    --glass-soft: #18181b;
+    --edge: rgb(255 255 255 / 0.07);
+    --line: rgb(255 255 255 / 0.08);
+    --lift: 0 1px 2px rgb(0 0 0 / 0.35);
+    --lift-small: none;
+    --accent: #d97757;
+    --accent-text: #1b0e09;
+    --accent-soft: rgb(217 119 87 / 0.14);
+    --ok: #5bbd8a;
+    --ok-bg: rgb(91 189 138 / 0.12);
+    --busy: #62a8d6;
+    --busy-bg: rgb(98 168 214 / 0.12);
+    --warn: #d6a64a;
+    --warn-bg: rgb(214 166 74 / 0.13);
+    --bad: #e8776d;
+    --bad-bg: rgb(232 119 109 / 0.12);
+    --quiet-bg: rgb(255 255 255 / 0.05);
+    --screen-bg: #09090b;
+    --screen-text: #e4e4e7;
+    --screen-edge: rgb(255 255 255 / 0.08);
   }
 }
 
@@ -93,28 +94,13 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* The backdrop the glass sits on: four wide, soft fields of colour, like light through a window. */
+/* The page itself: one plain, neutral colour. */
 body::before {
   content: "";
   position: fixed;
   inset: 0;
   z-index: -1;
-  background:
-    radial-gradient(62vmax 52vmax at 6% -12%, rgb(255 176 118 / 0.22), transparent 62%),
-    radial-gradient(58vmax 48vmax at 106% 2%, rgb(140 200 230 / 0.2), transparent 62%),
-    radial-gradient(52vmax 50vmax at 88% 112%, rgb(244 156 178 / 0.14), transparent 60%),
-    radial-gradient(48vmax 42vmax at -6% 96%, rgb(160 212 158 / 0.18), transparent 60%),
-    var(--bg);
-}
-@media (prefers-color-scheme: dark) {
-  body::before {
-    background:
-      radial-gradient(62vmax 52vmax at 6% -12%, rgb(186 86 40 / 0.12), transparent 62%),
-      radial-gradient(58vmax 48vmax at 106% 2%, rgb(22 104 124 / 0.13), transparent 62%),
-      radial-gradient(52vmax 50vmax at 88% 112%, rgb(120 52 112 / 0.1), transparent 60%),
-      radial-gradient(48vmax 42vmax at -6% 96%, rgb(38 96 62 / 0.1), transparent 60%),
-      var(--bg);
-  }
+  background: var(--bg);
 }
 
 ::selection { background: var(--accent-soft); }
@@ -165,9 +151,9 @@ button.primary {
   border-color: transparent;
   color: var(--accent-text);
   font-weight: 650;
-  box-shadow: 0 1px 0 rgb(255 255 255 / 0.25) inset, 0 8px 18px -8px var(--accent);
+  box-shadow: none;
 }
-button.primary:hover:not(:disabled) { background: var(--accent); border-color: transparent; filter: brightness(1.07); }
+button.primary:hover:not(:disabled) { background: var(--accent); border-color: transparent; filter: brightness(1.08); }
 button.danger { color: var(--bad); }
 button.danger:hover:not(:disabled) { border-color: var(--bad); background: var(--bad-bg); }
 button.small { padding: 2px 10px; font-size: 12.5px; box-shadow: none; }
@@ -179,7 +165,7 @@ button.small { padding: 2px 10px; font-size: 12.5px; box-shadow: none; }
   flex-wrap: wrap;
   gap: 8px 12px;
   padding: 10px 12px 10px 18px;
-  border-radius: 999px;
+  border-radius: var(--radius);
 }
 .top h1::before {
   content: "✳";
@@ -204,7 +190,7 @@ button.small { padding: 2px 10px; font-size: 12.5px; box-shadow: none; }
 .conn.down::before { background: var(--bad); box-shadow: 0 0 0 3px var(--bad-bg); }
 /* Search: a button that turns into a box. */
 .search { width: 210px; font: inherit; font-size: 13.5px; color: var(--text); background: var(--glass-strong); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; }
-.search:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
+.search:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); outline: none; }
 .search-open::before { content: "⌕"; margin-right: 6px; font-size: 1.1em; }
 /* A greeting, and what is going on, in one line. */
 .hello { flex: 1; min-width: 0; padding: 0 6px; display: flex; align-items: center; gap: 10px; overflow: hidden; }
@@ -237,6 +223,84 @@ button.small { padding: 2px 10px; font-size: 12.5px; box-shadow: none; }
 .account.signed-out { border-style: dashed; }
 .account.signed-out .account-name { color: var(--muted); }
 .account .badge { flex: none; }
+.section-head { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.accounts .none { align-self: center; }
+
+/* ---- all accounts: one row per account, with a switch ---- */
+/* The rows share the list's columns (subgrid), so names, commands and logins line up. */
+.acc-list {
+  list-style: none;
+  margin: 12px 0 4px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: auto minmax(120px, max-content) minmax(80px, max-content) minmax(0, 1fr) auto;
+  gap: 6px 0;
+}
+.acc-list > li.hint { grid-column: 1 / -1; }
+.acc-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--glass-soft);
+  line-height: 1.35;
+}
+.acc-row.off { border-style: dashed; }
+.acc-name { display: inline-flex; align-items: center; gap: 7px; font-family: var(--round); font-weight: 650; font-size: 14.5px; white-space: nowrap; }
+.acc-name .dot { width: 9px; height: 9px; flex: none; }
+.acc-row.off .acc-name, .acc-row.off .acc-login { color: var(--muted); }
+.acc-who { display: flex; flex-direction: column; min-width: 0; }
+.acc-folder { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.acc-login { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; font-size: 13px; }
+.acc-email { overflow-wrap: anywhere; }
+.acc-end { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.acc-row code { justify-self: start; }
+.badge.quiet { background: var(--quiet-bg); color: var(--muted); }
+.acc-add .tick { margin-top: 10px; }
+.acc-add .error { position: static; }
+.acc-add .row { margin-top: 12px; }
+@media (max-width: 640px) {
+  .acc-list { grid-template-columns: 1fr; }
+  .acc-row { grid-template-columns: auto 1fr auto; }
+  .acc-row .acc-login { grid-column: 2 / 4; }
+  .acc-row code, .acc-row .acc-command-none { grid-column: 3; grid-row: 1; justify-self: end; }
+  .acc-row .acc-end { grid-column: 1 / 4; justify-content: flex-start; }
+  .acc-row .acc-end:empty { display: none; }
+}
+/* A switch: a checkbox drawn as a sliding knob. */
+.switch { display: inline-flex; margin: 0; padding: 0; cursor: pointer; }
+.switch input {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  margin: 0;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--quiet-bg);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.switch input::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
+  transition: transform 0.15s;
+}
+.switch input:checked { background: var(--accent); border-color: transparent; }
+.switch input:checked::before { transform: translateX(16px); }
+.switch input:disabled { opacity: 0.5; cursor: wait; }
 /* One colour per account, the same on its card and on its sessions. */
 .dot.acc-0 { background: #c2522f; } .dot.acc-1 { background: #1c7c8c; } .dot.acc-2 { background: #7a5ac2; } .dot.acc-3 { background: #6f8f2f; }
 .dot.acc-4 { background: #2f6fd0; } .dot.acc-5 { background: #c0447c; } .dot.acc-6 { background: #c08a1e; } .dot.acc-7 { background: #5f6b7a; }
@@ -410,7 +474,7 @@ details > .hint, details > button { margin-top: 8px; }
 .tabs-row button.kbd::before { content: "⌨"; margin-right: 5px; }
 .tabs-row button.kbd[aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
 /* The screen says when the keyboard is its own. */
-body.kbd-on .screen:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+body.kbd-on .screen:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .history { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
 .history select { font: inherit; font-size: 12.5px; color: var(--text); background: var(--glass-strong); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
 .fs-scroll { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
@@ -423,20 +487,18 @@ body.kbd-on .screen:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   margin: 0;
   overflow: auto;
   background: var(--screen-bg);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
   color: var(--screen-text);
-  border: 1px solid rgb(255 255 255 / 0.1);
-  border-radius: 14px;
-  box-shadow: 0 1px 0 rgb(255 255 255 / 0.08) inset, 0 14px 30px -18px rgb(0 0 0 / 0.7);
+  border: 1px solid var(--screen-edge);
+  border-radius: 12px;
+  box-shadow: none;
   padding: 12px 14px;
   font: 12.5px/1.35 var(--mono);
   white-space: pre;
   direction: ltr;
   tab-size: 8;
-  scrollbar-color: rgb(255 255 255 / 0.25) transparent;
+  scrollbar-color: rgb(255 255 255 / 0.2) transparent;
 }
-.screen:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.screen:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .result {
   flex: 1 1 240px;
   min-height: 160px;
@@ -506,27 +568,52 @@ body.kbd-on .screen:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   color: var(--text);
   background: var(--glass-strong);
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 12px;
   padding: 10px 14px;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.06) inset;
+  box-shadow: none;
 }
 .composer textarea::placeholder { color: var(--muted); }
-.composer textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
+.composer textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); outline: none; }
 .composer-side { display: flex; flex-direction: column; gap: 6px; }
 .composer-side button { white-space: nowrap; }
+.composer-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.composer-main textarea { flex: 1 1 auto; }
+/* Files being dragged over the page: they go into the message. */
+.composer.dropping textarea { border: 1px dashed var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent-soft); }
+
+/* What each mark in the message stands for: a picture, a file, a folded paste. */
+.blocks { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.block {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 4px 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--glass-soft);
+  font-size: 12.5px;
+}
+.block img { width: 28px; height: 28px; object-fit: cover; border-radius: 5px; border: 1px solid var(--line); flex: none; }
+.block-mark { font-family: var(--mono); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.block-about { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.block.pending { opacity: 0.6; }
+.block button { flex: none; }
+.block-out { min-width: 24px; padding: 0 6px; color: var(--muted); }
 
 /* ---- dialogs ---- */
 dialog {
-  border-radius: 22px;
+  border-radius: 16px;
   background: var(--glass-strong);
   color: var(--text);
   padding: 20px 22px;
   width: min(560px, calc(100vw - 32px));
   max-height: calc(100vh - 28px);
   overflow-y: auto;
-  box-shadow: var(--lift), 0 30px 80px -30px rgb(0 0 0 / 0.5);
+  box-shadow: 0 24px 60px -24px rgb(0 0 0 / 0.4);
 }
-dialog::backdrop { background: rgb(30 20 12 / 0.28); -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px); }
+dialog::backdrop { background: rgb(0 0 0 / 0.42); }
 dialog h2 { font-size: 18px; margin-bottom: 12px; }
 dialog label, dialog legend { display: block; font-weight: 600; font-size: 13px; margin: 14px 0 5px; padding: 0; }
 dialog fieldset { border: 0; margin: 0; padding: 0; }
@@ -540,7 +627,7 @@ dialog input[type="text"], dialog input[type="password"], dialog select, dialog 
   padding: 8px 12px;
 }
 dialog textarea { resize: vertical; min-height: 70px; display: block; }
-dialog input:focus, dialog select:focus, dialog textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
+dialog input:focus, dialog select:focus, dialog textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); outline: none; }
 .optional { font-weight: 400; color: var(--muted); }
 .choices { display: grid; gap: 6px; }
 .choice { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: var(--radius-small); padding: 8px 12px; cursor: pointer; font-weight: 400; margin: 0; background: var(--glass-soft); }
@@ -613,17 +700,15 @@ body.gated > :not(.gate) { display: none; }
   left: 30px;
   bottom: 30px;
   z-index: 10;
-  background: rgb(34 28 24 / 0.86);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
-  color: #fdf7ef;
-  border: 1px solid rgb(255 255 255 / 0.14);
+  background: #1c1c1f;
+  color: #f4f4f5;
+  border: 1px solid rgb(255 255 255 / 0.1);
   padding: 8px 16px;
-  border-radius: 18px;
+  border-radius: 10px;
   font-size: 13.5px;
   line-height: 1.4;
   max-width: min(316px, calc(100vw - 32px));
-  box-shadow: 0 12px 30px -10px rgb(0 0 0 / 0.5);
+  box-shadow: 0 10px 24px -12px rgb(0 0 0 / 0.45);
 }
 .toast.bad { background: var(--bad); color: #fff; border-color: transparent; }
 @media (prefers-color-scheme: dark) { .toast.bad { color: #2a0c08; } }

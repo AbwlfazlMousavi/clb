@@ -204,6 +204,55 @@ try {
   await shot('4-result');
   await click('#tab-screen');
 
+  // Files, pictures and long pastes in the message, as in Claude's own input box.
+  const pasteText = (text) => js(`(() => { const box = document.getElementById('text'); box.focus(); box.setSelectionRange(box.value.length, box.value.length); const d = new DataTransfer(); d.setData('text/plain', ${JSON.stringify(text)}); box.dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true})); })()`);
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const dropFile = (name, type, base64, text, on = 'screen') => js(`(() => {
+    const bytes = ${base64 ? `Uint8Array.from(atob(${JSON.stringify(base64)}), (c) => c.charCodeAt(0))` : `new TextEncoder().encode(${JSON.stringify(text || '')})`};
+    const d = new DataTransfer();
+    d.items.add(new File([bytes], ${JSON.stringify(name)}, { type: ${JSON.stringify(type)} }));
+    const target = document.getElementById(${JSON.stringify(on)});
+    target.dispatchEvent(new DragEvent('dragover', { dataTransfer: d, bubbles: true, cancelable: true }));
+    const dropping = document.getElementById('composer').classList.contains('dropping');
+    target.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true }));
+    return dropping;
+  })()`);
+  const boxValue = `document.getElementById('text').value`;
+  await typeInto('text', 'see ');
+  await pasteText('alpha\nbeta\ngamma\ndelta');
+  check(await js(`${boxValue} === 'see [Pasted text #1 +3 lines]'`), 'a paste with three line breaks is folded, as in Claude', await js(boxValue));
+  check(await js(`document.getElementById('toast').textContent === 'Paste it again to expand it'`), 'with Claude\'s hint: paste again to expand');
+  check(await js(`(() => { const b = document.querySelector('#blocks .block.text'); return !!b && b.querySelector('.block-mark').textContent === '[Pasted text #1 +3 lines]' && b.querySelector('.block-about').textContent === 'alpha' && b.title === 'alpha\\nbeta\\ngamma\\ndelta' && b.querySelector('button').textContent === 'Expand'; })()`), 'under the box: the block, its first line, the whole text on hover, and Expand');
+  await pasteText('alpha\nbeta\ngamma\ndelta');
+  check(await js(`${boxValue} === 'see alpha\\nbeta\\ngamma\\ndelta' && document.getElementById('blocks').hidden`), 'pasting the same text again shows exactly what is in the block', await js(boxValue));
+  await typeInto('text', 'one long line ');
+  await pasteText('x'.repeat(801));
+  check(await js(`${boxValue} === 'one long line [Pasted text #1]'`), 'one line longer than 800 characters is folded too', await js(boxValue));
+  await pasteText('short\npaste');
+  await sleep(100);
+  check(await js(`${boxValue} === 'one long line [Pasted text #1]'`), 'a short paste is left to the browser (it goes in as it is)');
+  await js(`document.querySelector('#blocks .block.text button').click()`);
+  check(await js(`${boxValue} === 'one long line ' + 'x'.repeat(801)`), 'Expand under the box does the same as pasting again');
+
+  await typeInto('text', 'see ');
+  await pasteText('alpha\nbeta\ngamma\ndelta');
+  check(await dropFile('shot one.png', 'image/png', PNG, '', 'screen'), 'files dragged over the page mark the message box as the place they go');
+  await dropFile('notes.txt', 'text/plain', '', 'three notes', 'text');
+  await dropFile('extra.txt', 'text/plain', '', 'more', 'text');
+  check(await js(`${boxValue} === 'see [Pasted text #1 +3 lines][Image #2] [File #3 notes.txt] [File #4 extra.txt] '`), 'a dropped picture is [Image #N], any other file [File #N name], counted with the pastes', await js(boxValue));
+  await until(`document.querySelectorAll('#blocks .block').length === 4 && !document.querySelector('#blocks .block.pending')`, 'each file goes to the Mac and is listed under the box');
+  check(await js(`(() => { const img = document.querySelector('#blocks .block.image img'); return !!img && img.complete && img.naturalWidth === 1 && document.querySelector('#blocks .block.image .block-about').textContent === 'shot one.png · 70 B'; })()`), 'a picture shows a small view of itself, its name and size', await js(`document.querySelector('#blocks .block.image .block-about').textContent`));
+  await js(`[...document.querySelectorAll('#blocks .block')].find((b) => b.textContent.includes('extra.txt')).querySelector('.block-out').click()`);
+  check(await js(`${boxValue} === 'see [Pasted text #1 +3 lines][Image #2] [File #3 notes.txt] ' && document.querySelectorAll('#blocks .block').length === 3`), '× takes a file out of the message', await js(boxValue));
+  await shot('4e-files');
+  await enterIn('text');
+  await until(`document.getElementById('screen').textContent.includes('delta[Image #1] ')`, 'sent: the paste unfolded and the picture attached by Claude ([Image #1])');
+  // The result is read when its tab is opened: open it again until the turn's end is in.
+  await until(`(document.getElementById('tab-result').click(), /^echo: see alpha\\nbeta\\ngamma\\ndelta\\[Image #1\\] \\/\\S+\\/files\\/[0-9a-f]{8}-notes\\.txt $/.test(document.getElementById('result').textContent))`, 'and the other file named by its path', 8000);
+  await click('#tab-screen');
+  check(await js(`${boxValue} === '' && document.getElementById('blocks').hidden`), 'the box and the list under it are empty after sending');
+  await shot('4f-files-sent');
+
   // Claude's own hints while a /command or an @file is written.
   const hintValues = `[...document.querySelectorAll('#hints li:not(.hint-more) .hint-value')].map(e => e.textContent).join(',')`;
   await typeInto('text', '/');
@@ -595,6 +644,36 @@ try {
   await until(`document.getElementById('dlg-new').open && !document.getElementById('dlg-new').classList.contains('in-space') && document.getElementById('new-title').textContent === 'New session' && getComputedStyle(document.getElementById('new-path')).display !== 'none'`, 'New session in the top line asks for everything');
   await click('#new-cancel');
 
+  // All accounts (clb accounts --all, add, login, show, hide).
+  const rowOf = (name) => `[...document.querySelectorAll('#acc-list .acc-row')].find(r => r.querySelector('.acc-name').textContent === '${name}')`;
+  await click('#btn-accounts');
+  await until(`document.getElementById('dlg-accounts').open && document.querySelectorAll('#acc-list .acc-row').length === 4`, 'All accounts lists every account on the Mac');
+  check(await js(`[...document.querySelectorAll('#acc-list .acc-name')].map(e => e.textContent).join(',')`) === 'main,second,claude7,claude9', 'the config\'s first, in its order, then the one clb does not have', await js(`[...document.querySelectorAll('#acc-list .acc-name')].map(e => e.textContent).join(',')`));
+  check(await js(`[...document.querySelectorAll('#acc-list .switch input')].map(i => i.checked).join(',') === 'true,true,true,false' && ${rowOf('claude9')}.classList.contains('off')`), 'each has a switch: on for the shown ones');
+  check(await js(`${rowOf('claude9')}.querySelector('.badge').textContent === 'not logged in' && ${rowOf('claude9')}.querySelector('.acc-end button').textContent === 'Log in' && !${rowOf('claude7')}.querySelector('.acc-end button')`), 'one that is not logged in says so and offers to log in');
+  check(await js(`${rowOf('main')}.querySelector('code').textContent === 'claude' && ${rowOf('claude9')}.querySelector('.acc-folder').textContent === '~/.claude-account-9'`), 'with its command and its folder');
+  check(await js(`document.getElementById('acc-name').placeholder === 'claude2' && document.getElementById('acc-dir').placeholder === '~/.claude-account-2' && document.getElementById('acc-command-text').textContent === 'Add the command claude2 to ~/.zshrc'`), 'the add form suggests the next free name, its folder and its command', await js(`document.getElementById('acc-command-text').textContent`));
+  check(await js(`(() => { const s = ${rowOf('main')}.querySelector('.switch input'); const r = s.getBoundingClientRect(); return getComputedStyle(s).appearance === 'none' && Math.round(r.width) === 38 && Math.round(r.height) === 22; })()`), 'the switch is drawn as a switch');
+  await shot('9c-accounts');
+  await js(`${rowOf('second')}.querySelector('.switch input').click()`);
+  await until(`[...document.querySelectorAll('.account-name')].map(e => e.textContent).join(',') === 'main,claude7' && ${rowOf('second')}.classList.contains('off')`, 'switching an account off takes its card away');
+  await js(`${rowOf('second')}.querySelector('.switch input').click()`);
+  await until(`[...document.querySelectorAll('.account-name')].map(e => e.textContent).join(',') === 'main,second,claude7'`, 'and on again brings it back in its place');
+  await js(`${rowOf('claude9')}.querySelector('.switch input').click()`);
+  await until(`[...document.querySelectorAll('.account-name')].map(e => e.textContent).join(',') === 'main,second,claude7,claude9' && !!document.querySelector('.account.signed-out')`, 'showing an account clb did not have gives it a card (not logged in yet)');
+  await click(`#acc-list .acc-row:last-child .acc-end button`);
+  await until(`!document.getElementById('toast').hidden && document.getElementById('toast').textContent.includes('Terminal window')`, 'Log in opens Claude\'s login in a Terminal window');
+  await typeInto('acc-name', 'demo');
+  check(await js(`document.getElementById('acc-dir').placeholder === '~/.claude-account-demo' && document.getElementById('acc-command-text').textContent.includes('demo')`), 'a name of one\'s own changes the folder and the command it gets');
+  await click('#acc-add');
+  await until(`!document.getElementById('acc-done').hidden && document.querySelectorAll('#acc-list .acc-row').length === 5 && [...document.querySelectorAll('.account-name')].some(e => e.textContent === 'demo')`, 'a new account is added: a row, a card, and a note on what comes next');
+  check(await js(`document.getElementById('acc-done').textContent.includes('~/.claude-account-demo') && document.getElementById('acc-done').textContent.includes('The command demo is in ~/.zshrc')`), 'the note names its folder and its command', await js(`document.getElementById('acc-done').textContent`));
+  await typeInto('acc-name', 'demo');
+  await click('#acc-add');
+  await until(`!document.getElementById('acc-error').hidden && document.getElementById('acc-error').textContent.includes('already')`, 'a name that is taken is refused in the form');
+  await shot('9d-accounts-added');
+  await click('#acc-close');
+
   // Stop the page from the page (clb gui --stop).
   await click('#btn-setup');
   await until(`document.getElementById('dlg-setup').open`, 'the Check panel opens again');
@@ -607,7 +686,7 @@ try {
   // So is the refused folder name above (400).
   // Refusals the checks above caused on purpose: a wrong folder name and a wrong token (400), a
   // flag that needs a yes (409). After the page is stopped, its regular questions cannot connect.
-  const expected = [['409', '/api/send'], ['400', '/api/folder-add'], ['400', '/api/telegram-save'], ['409', '/api/new'], ['409', '/api/hints'], ['400', '/api/snippet-save'], ['ERR_CONNECTION_REFUSED', ''], ['ERR_EMPTY_RESPONSE', '']];
+  const expected = [['409', '/api/send'], ['400', '/api/folder-add'], ['400', '/api/telegram-save'], ['409', '/api/new'], ['409', '/api/hints'], ['400', '/api/snippet-save'], ['400', '/api/account-add'], ['ERR_CONNECTION_REFUSED', ''], ['ERR_EMPTY_RESPONSE', '']];
   const real = problems.filter((p) => !expected.some(([code, path]) => p.includes(code) && p.includes(path)));
   check(real.length === 0, 'the browser reported no errors or blocked content', real);
   ws.close();

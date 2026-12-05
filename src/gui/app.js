@@ -46,6 +46,7 @@
     history: 0,          // how many earlier lines the screen shows
     follow: true,        // keep the bottom of the screen in view
     logins: {},          // account name -> logged in? (from the last check)
+    blocks: new Map(),   // mark in the message box ("[Image #1]", …) -> what it stands for
   };
   try { view.selected = sessionStorage.getItem('clb-selected') || ''; } catch (e) { /* ignore */ }
   try { view.workspace = sessionStorage.getItem('clb-workspace') || ''; } catch (e) { /* ignore */ }
@@ -210,11 +211,17 @@
   // Each account has a colour of its own; a session's account tag carries the same one.
   const accountColour = (name) => 'acc-' + (Math.max(0, view.data.accounts.findIndex((a) => a.name === name)) % 8);
 
+  // The accounts clb shows (the config's, without the hidden ones), in the config's order.
+  const shownAccounts = () => (view.data ? view.data.accounts : []).filter((a) => !a.hidden);
+
   function renderAccounts() {
     const box = $('accounts');
     box.replaceChildren();
+    if (!shownAccounts().length) {
+      box.append(make('span', 'hint none', 'No account is shown. All accounts lists every one on this Mac.'));
+    }
     // Shown in the order of the config file, always.
-    for (const account of view.data.accounts) {
+    for (const account of shownAccounts()) {
       const card = make('div', 'account');
       const head = make('div', 'account-head');
       const name = make('span', 'account-name', account.name);
@@ -228,8 +235,12 @@
       if (view.logins[account.name] === false) {
         // No rings: there is nothing to use until it is logged in again.
         card.classList.add('signed-out');
-        card.append(head, make('span', 'badge', 'not logged in'));
-        card.title = 'Log in with `claude` under this account, then press Check';
+        const login = make('button', 'small', 'Log in');
+        login.type = 'button';
+        login.title = 'Claude\'s own login for this account, in a Terminal window and your browser';
+        login.addEventListener('click', () => loginAccount(account.name, login));
+        card.append(head, make('span', 'badge', 'not logged in'), login);
+        card.title = 'Log in, then press Check (or hide it under All accounts)';
       } else {
         const rings = make('div', 'rings');
         rings.append(ring('5h', account.five_hour), ring('7d', account.seven_day));
@@ -1001,23 +1012,27 @@
     const text = force ? view.held : box.value;
     if (id && now && (!text || !text.trim())) { pressKey('now', 'Send now'); return; }
     if (!id || !text || !text.trim()) return;
+    const message = messageOf(text);
+    if (!message) { toast('A file is still on its way to the Mac. Send again in a moment.', true); return; }
     $('btn-send').disabled = true;
     hideHints();
     try {
       if (!force && ownAnswerOpen()) {
         // The question's "Type something." choice takes the text.
         const bind = view.screen.bind;
-        await api('answer', { id, text, bind });
+        await api('answer', { id, text: message.text, files: message.files, bind });
         box.value = '';
+        pruneBlocks();
         // That question is answered: the box is for prompts again, without waiting for the next look.
         view.answered = { bind, until: Date.now() + 4000 };
         if (view.screen && view.screen.id === id) view.screen.dialog = null;
         renderDialog();
         toast('Answered in your own words');
       } else {
-        const sent = await api('send', { id, text, force: !!force, now: !!now });
+        const sent = await api('send', { id, text: message.text, files: message.files, force: !!force, now: !!now });
         if (!force) box.value = '';
         view.held = null;
+        pruneBlocks();
         $('btn-force').hidden = true;
         if (sent.queued) toast('Queued. "Send now" skips the queue.');
         else if (now) toast('Sent now');
@@ -1039,6 +1054,200 @@
       $('btn-send').disabled = false;
     }
     setTimeout(() => { refreshScreen(); refreshState(); }, 400);
+  }
+
+  // ---- files and pasted text in the message -------------------------------------------------------
+  // As in Claude's own input box: a long paste is folded into "[Pasted text #N +K lines]" and
+  // pasting the same text again unfolds it; a picture is "[Image #N]" and any other file
+  // "[File #N name]". The marks are plain text in the box; view.blocks says what each stands for.
+  // A file's bytes go to the Mac when it is put in (the browser never gives its path); the server
+  // keeps it in ~/.clb/files and names it by its path when the message is sent.
+  const FOLD_CHARS = 800;    // Claude folds a paste longer than this
+  const FOLD_BREAKS = 3;     // or with at least this many line breaks
+  const MAX_FILE = 32 * 1024 * 1024;
+  const PICTURES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+  function blocksIn(text) {
+    return [...view.blocks.values()].filter((b) => text.includes(b.mark));
+  }
+
+  // One count for all of them, as in Claude: [Image #1], [Pasted text #2 +30 lines], …
+  function nextBlockNumber() {
+    return blocksIn($('text').value).reduce((n, b) => Math.max(n, b.n), 0) + 1;
+  }
+
+  function insertInBox(text) {
+    const box = $('text');
+    box.focus();
+    box.setRangeText(text, box.selectionStart, box.selectionEnd, 'end');
+    box.dispatchEvent(new Event('input'));
+  }
+
+  function onPaste(event) {
+    const data = event.clipboardData;
+    if (!data) return;
+    const files = [...data.files];
+    if (files.length) {
+      // A picture copied to the clipboard (a screenshot, say), or files copied in Finder.
+      event.preventDefault();
+      attachFiles(files);
+      return;
+    }
+    const text = (data.getData('text/plain') || '').replace(/\r\n?/g, '\n');
+    if (!text) return;
+    // The same text again: the block it was folded into is unfolded, as in Claude.
+    const same = blocksIn($('text').value).reverse().find((b) => b.kind === 'text' && b.content === text);
+    if (same) {
+      event.preventDefault();
+      unfold(same);
+      return;
+    }
+    const breaks = (text.match(/\n/g) || []).length;
+    if (breaks < FOLD_BREAKS && text.length <= FOLD_CHARS) return; // short: it goes in as it is
+    event.preventDefault();
+    const n = nextBlockNumber();
+    const mark = breaks ? '[Pasted text #' + n + ' +' + breaks + ' lines]' : '[Pasted text #' + n + ']';
+    view.blocks.set(mark, { kind: 'text', n, mark, content: text });
+    insertInBox(mark);
+    toast('Paste it again to expand it');
+  }
+
+  function unfold(block) {
+    const box = $('text');
+    const at = box.value.indexOf(block.mark);
+    if (at < 0) return;
+    box.focus();
+    box.setRangeText(block.content, at, at + block.mark.length, 'end');
+    view.blocks.delete(block.mark);
+    box.dispatchEvent(new Event('input'));
+  }
+
+  function takeOut(block) {
+    const box = $('text');
+    const at = box.value.indexOf(block.mark);
+    if (at >= 0) {
+      // With one space next to it, so that no double space is left.
+      let end = at + block.mark.length;
+      if (box.value[end] === ' ') end += 1;
+      box.setRangeText('', at, end, 'end');
+    }
+    forget(block);
+    box.dispatchEvent(new Event('input'));
+  }
+
+  function forget(block) {
+    if (block.url) URL.revokeObjectURL(block.url);
+    view.blocks.delete(block.mark);
+  }
+
+  // After a message is sent: what neither the box nor a held message names any more.
+  function pruneBlocks() {
+    const kept = $('text').value + '\n' + (view.held ? view.held : '');
+    for (const block of [...view.blocks.values()]) if (!kept.includes(block.mark)) forget(block);
+    renderBlocks();
+  }
+
+  async function uploadFile(file, name) {
+    const response = await fetch('/api/upload?name=' + encodeURIComponent(name), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', 'X-Clb-Key': key },
+      body: file,
+    });
+    let data = {};
+    try { data = await response.json(); } catch (e) { /* not JSON */ }
+    if (!response.ok) throw new Error(data.error || ('The server answered ' + response.status));
+    return data;
+  }
+
+  function attachFiles(files) {
+    if (!view.selected) { toast('Open a session first, then put the file into its message.', true); return; }
+    for (const file of files) {
+      if (file.size > MAX_FILE) { toast(file.name + ' is larger than 32 MB', true); continue; }
+      if (!file.size) { toast((file.name || 'That') + ' is empty or a folder; only files can go into a message', true); continue; }
+      const picture = PICTURES.includes(file.type);
+      const name = file.name || (picture ? 'image.' + file.type.slice(6).replace('jpeg', 'jpg') : 'file');
+      const n = nextBlockNumber();
+      const mark = picture ? '[Image #' + n + ']' : '[File #' + n + ' ' + name + ']';
+      const block = { kind: picture ? 'image' : 'file', n, mark, name, size: file.size, pending: true, url: picture ? URL.createObjectURL(file) : '' };
+      view.blocks.set(mark, block);
+      // With a space after it, as a terminal puts one after a dropped file's path.
+      insertInBox(mark + ' ');
+      uploadFile(file, name).then((kept) => {
+        block.file = kept.file;
+        block.pending = false;
+        // The Mac knows a picture by its content: it may be a file after all, or the other way round.
+        if (kept.image !== (block.kind === 'image')) {
+          const box = $('text');
+          const old = block.mark;
+          block.kind = kept.image ? 'image' : 'file';
+          block.mark = kept.image ? '[Image #' + block.n + ']' : '[File #' + block.n + ' ' + name + ']';
+          view.blocks.delete(old);
+          view.blocks.set(block.mark, block);
+          const at = box.value.indexOf(old);
+          if (at >= 0) box.setRangeText(block.mark, at, at + old.length, 'preserve');
+        }
+        renderBlocks();
+      }).catch((error) => {
+        toast(name + ' could not be put into the message: ' + error.message, true);
+        takeOut(block);
+      });
+    }
+    renderBlocks();
+  }
+
+  function sizeText(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
+    return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  // Under the box: what each mark in it stands for.
+  function renderBlocks() {
+    const list = $('blocks');
+    const shown = blocksIn($('text').value);
+    list.replaceChildren(...shown.map((block) => {
+      const item = make('li', 'block ' + block.kind + (block.pending ? ' pending' : ''));
+      if (block.kind === 'image') {
+        const picture = make('img');
+        picture.src = block.url;
+        picture.alt = '';
+        item.append(picture);
+      }
+      item.append(make('span', 'block-mark', block.mark));
+      if (block.kind === 'text') {
+        const first = block.content.split('\n').find((l) => l.trim()) || '';
+        item.append(make('span', 'block-about', first.length > 48 ? first.slice(0, 47) + '…' : first));
+        item.title = block.content.length > 3000 ? block.content.slice(0, 3000) + '…' : block.content;
+        const open = make('button', 'small', 'Expand');
+        open.type = 'button';
+        open.title = 'Put the whole text into the box (or paste it again)';
+        open.addEventListener('click', () => unfold(block));
+        item.append(open);
+      } else {
+        item.append(make('span', 'block-about', block.pending ? 'uploading…' : (block.kind === 'image' ? block.name + ' · ' : '') + sizeText(block.size)));
+        item.title = block.name;
+      }
+      const out = make('button', 'small block-out', '×');
+      out.type = 'button';
+      out.setAttribute('aria-label', 'Take ' + block.mark + ' out of the message');
+      out.addEventListener('click', () => takeOut(block));
+      item.append(out);
+      return item;
+    }));
+    list.hidden = shown.length === 0;
+  }
+
+  // The message as the server takes it: pasted text unfolded, and the kept file of each mark.
+  // `null` while a file is still on its way to the Mac.
+  function messageOf(text) {
+    let out = text;
+    const files = {};
+    for (const block of blocksIn(text)) {
+      if (block.kind === 'text') out = out.split(block.mark).join(block.content);
+      else if (block.pending) return null;
+      else files[block.mark] = block.file;
+    }
+    return { text: out, files };
   }
 
   // ---- Claude's own hints for /commands and @files ---------------------------------------------------
@@ -1178,7 +1387,7 @@
     const box = $('new-accounts');
     box.replaceChildren();
     // Config order; none is chosen for you.
-    for (const account of (view.data ? view.data.accounts : [])) {
+    for (const account of shownAccounts()) {
       const label = make('label', 'choice');
       const radio = make('input');
       radio.type = 'radio';
@@ -1496,6 +1705,181 @@
     gate('The page was stopped from here. The sessions keep running.');
   }
 
+  // ---- every account on this Mac (`clb accounts --all`, `add`, `login`, `show`, `hide`) ---------------
+  let allAccounts = null;   // the last answer of "accounts-all"
+  let accountsBusy = false;
+
+  // The folder a new account gets: claude7 → ~/.claude-account-7, work → ~/.claude-account-work.
+  function folderFor(name) {
+    const rest = name.startsWith('claude') ? name.slice(6).replace(/^[-_]+/, '') : name;
+    return '~/.claude-account-' + (rest || name);
+  }
+
+  async function loadAllAccounts() {
+    if (accountsBusy) return;
+    accountsBusy = true;
+    $('acc-loading').hidden = false;
+    $('acc-refresh').disabled = true;
+    try {
+      allAccounts = await api('accounts-all');
+      // What was just asked is the newest word on who is logged in: the cards show it too.
+      for (const a of allAccounts.accounts) if (a.in_config && a.logged_in !== null) view.logins[a.name] = a.logged_in;
+      if (view.data) renderAccounts();
+      renderAllAccounts();
+    } catch (error) {
+      failed(error);
+    } finally {
+      accountsBusy = false;
+      $('acc-loading').hidden = true;
+      $('acc-refresh').disabled = false;
+    }
+  }
+
+  function openAccounts() {
+    if ($('dlg-setup').open) $('dlg-setup').close();
+    $('acc-error').hidden = true;
+    $('acc-done').hidden = true;
+    if (!allAccounts) $('acc-list').replaceChildren();
+    $('dlg-accounts').showModal();
+    loadAllAccounts();
+  }
+
+  function renderAllAccounts() {
+    const list = $('acc-list');
+    list.replaceChildren();
+    for (const a of allAccounts.accounts) {
+      const row = make('li', 'acc-row' + (a.shown ? '' : ' off'));
+      const toggle = make('label', 'switch');
+      const box = make('input');
+      box.type = 'checkbox';
+      box.checked = a.shown;
+      box.setAttribute('role', 'switch');
+      box.setAttribute('aria-label', 'Show ' + a.name + ' in clb');
+      toggle.title = a.shown ? 'Shown in clb. Switch it off to hide it.' : 'Not shown in clb. Switch it on to show it.';
+      box.addEventListener('change', () => setShown(a, box.checked, box));
+      toggle.append(box);
+
+      const who = make('div', 'acc-who');
+      const name = make('span', 'acc-name', a.name);
+      if (a.in_config) name.prepend(make('i', 'dot ' + accountColour(a.name)));
+      who.append(name, make('span', 'acc-folder', a.folder));
+
+      const command = a.command ? make('code', '', a.command) : make('span', 'hint acc-command-none', 'no command');
+      command.title = a.command ? 'Runs Claude under this account in a terminal' : 'No shell command runs Claude under this account';
+
+      const login = make('div', 'acc-login');
+      if (!a.exists) {
+        login.append(make('span', 'badge quiet', 'never used'));
+      } else if (a.logged_in === true) {
+        login.append(make('span', 'acc-email', a.email || 'logged in'));
+        if (a.plan) login.append(make('span', 'chip plain', a.plan));
+      } else if (a.logged_in === false) {
+        login.append(make('span', 'badge', 'not logged in'));
+      } else {
+        login.append(make('span', 'hint', 'login not checked'));
+      }
+
+      const end = make('div', 'acc-end');
+      if (a.running) {
+        const running = make('span', 'tally busy', String(a.running));
+        running.title = a.running + (a.running === 1 ? ' session runs' : ' sessions run') + ' under this account';
+        end.append(running);
+      }
+      if (a.logged_in !== true) {
+        const button = make('button', 'small', 'Log in');
+        button.type = 'button';
+        button.title = 'Claude\'s own login for this account, in a Terminal window and your browser';
+        button.addEventListener('click', () => loginAccount(a.name, button));
+        end.append(button);
+      }
+      row.append(toggle, who, command, login, end);
+      list.append(row);
+    }
+    if (!allAccounts.accounts.length) list.append(make('li', 'hint', 'No Claude account was found on this Mac.'));
+    renderAddForm();
+  }
+
+  // The add form: the next free name as the suggestion, and where its folder and command go.
+  function renderAddForm() {
+    if (!allAccounts) return;
+    const name = $('acc-name').value.trim() || allAccounts.next.name;
+    $('acc-name').placeholder = allAccounts.next.name;
+    $('acc-dir').placeholder = folderFor(name);
+    $('acc-command').disabled = !allAccounts.rc;
+    if (!allAccounts.rc) $('acc-command').checked = false;
+    $('acc-command-text').textContent = allAccounts.rc
+      ? 'Add the command ' + name + ' to ' + allAccounts.rc
+      : 'clb writes shell commands for zsh and bash only';
+  }
+
+  // `clb accounts show` / `clb accounts hide`
+  async function setShown(account, shown, box) {
+    box.disabled = true;
+    try {
+      const done = await api('account-show', { name: account.name, shown });
+      account.shown = shown;
+      account.in_config = account.in_config || shown;
+      if (account.logged_in !== null) view.logins[done.name] = account.logged_in;
+      toast((shown ? done.name + ' is shown in clb' : done.name + ' is hidden in clb' + (account.running ? '; its running sessions go on' : '')) + (done.note ? '. ' + done.note : ''));
+      await freshState();
+      renderAllAccounts();
+    } catch (error) {
+      box.checked = !shown;
+      failed(error);
+    } finally {
+      box.disabled = false;
+    }
+  }
+
+  // `clb accounts add`
+  async function addAccount(event) {
+    event.preventDefault();
+    if (!allAccounts) return;
+    const error = $('acc-error');
+    error.hidden = true;
+    $('acc-done').hidden = true;
+    $('acc-add').disabled = true;
+    try {
+      const made = await api('account-add', {
+        name: $('acc-name').value.trim() || allAccounts.next.name,
+        dir: $('acc-dir').value,
+        command: $('acc-command').checked,
+      });
+      $('acc-name').value = '';
+      $('acc-dir').value = '';
+      let note = made.name + ' is added, with its own folder ' + made.folder + (made.folder_existed ? ' (it was there already)' : '') + '.';
+      if (made.command && made.rc) note += ' The command ' + made.command + ' is in ' + made.rc + ': open a new terminal to use it.';
+      else if (made.command) note += ' The command ' + made.command + ' runs it already.';
+      if (made.note) note += ' ' + made.note.charAt(0).toUpperCase() + made.note.slice(1) + '.';
+      note += ' Now press Log in on its row.';
+      $('acc-done').textContent = note;
+      $('acc-done').hidden = false;
+      toast('Added ' + made.name);
+      await freshState();
+      await loadAllAccounts();
+    } catch (problem) {
+      if (problem && problem.status === 401) { failed(problem); return; }
+      error.textContent = problem.message;
+      error.hidden = false;
+      error.scrollIntoView({ block: 'nearest' });
+    } finally {
+      $('acc-add').disabled = false;
+    }
+  }
+
+  // `clb accounts login`, in a Terminal window: Claude's login goes on in the browser on this Mac.
+  async function loginAccount(name, button) {
+    if (button) button.disabled = true;
+    try {
+      await api('account-login', { name });
+      toast('Claude\'s login for ' + name + ' is open in a Terminal window. Finish it in your browser, then press Check again.');
+    } catch (error) {
+      failed(error);
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
   // ---- telegram (`clb serve -d`, `clb stop`, `clb pair`, `clb lock`, `clb unlock`) -----------------------
   let pairTimer = 0;
 
@@ -1621,6 +2005,12 @@
     $('setup-close').addEventListener('click', () => $('dlg-setup').close());
     $('setup-again').addEventListener('click', runChecks);
     $('setup-rescan').addEventListener('click', rescanAccounts);
+    $('setup-accounts').addEventListener('click', openAccounts);
+    $('btn-accounts').addEventListener('click', openAccounts);
+    $('acc-close').addEventListener('click', () => $('dlg-accounts').close());
+    $('acc-refresh').addEventListener('click', loadAllAccounts);
+    $('form-acc-add').addEventListener('submit', addAccount);
+    $('acc-name').addEventListener('input', renderAddForm);
     $('setup-stop').addEventListener('click', stopPage);
 
     $('btn-telegram').addEventListener('click', openTelegram);
@@ -1720,6 +2110,31 @@
 
     $('composer').addEventListener('submit', (event) => { event.preventDefault(); sendText(false); });
     $('text').addEventListener('input', askForHints);
+    $('text').addEventListener('input', renderBlocks);
+    $('text').addEventListener('paste', onPaste);
+    $('btn-attach').addEventListener('click', () => $('attach-input').click());
+    $('attach-input').addEventListener('change', () => {
+      attachFiles([...$('attach-input').files]);
+      $('attach-input').value = '';
+    });
+    // Files dropped anywhere on the page go into the message (and the browser does not open them
+    // in place of the page).
+    let dropTimer = 0;
+    const withFiles = (event) => event.dataTransfer && [...event.dataTransfer.types].includes('Files');
+    document.addEventListener('dragover', (event) => {
+      if (!withFiles(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = view.selected ? 'copy' : 'none';
+      $('composer').classList.add('dropping');
+      clearTimeout(dropTimer);
+      dropTimer = setTimeout(() => $('composer').classList.remove('dropping'), 250);
+    });
+    document.addEventListener('drop', (event) => {
+      if (!withFiles(event)) return;
+      event.preventDefault();
+      $('composer').classList.remove('dropping');
+      attachFiles([...event.dataTransfer.files]);
+    });
     $('text').addEventListener('input', renderSuggestion);
     $('text').addEventListener('blur', () => setTimeout(hideHints, 150));
     $('text').addEventListener('keydown', (event) => {
@@ -1800,5 +2215,11 @@
   });
   setInterval(refreshState, 2000);
   setInterval(refreshScreen, 1000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshState(); refreshScreen(); } });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    refreshState();
+    refreshScreen();
+    // Back from a login in Terminal and the browser: ask the accounts again.
+    if ($('dlg-accounts').open) loadAllAccounts();
+  });
 })();

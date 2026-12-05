@@ -125,7 +125,7 @@ pub fn reconcile(ctx: &Ctx, views: &[SessionView], only_active: bool) -> usize {
 /// Sessions the CLI lists that clb did not start, per account. They can be seen, not controlled.
 pub fn others(ctx: &Ctx, views: &[SessionView]) -> Vec<(String, AgentInfo)> {
     let mut found = Vec::new();
-    for account in &ctx.cfg.accounts {
+    for account in ctx.cfg.shown() {
         let Some(agents) = probe(&ctx.cfg, account) else { continue };
         for agent in agents {
             let ours = views.iter().any(|v| {

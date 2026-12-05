@@ -11,7 +11,7 @@ use crate::keys::Key;
 use crate::state::{SessionView, Status};
 use crate::util::{now_secs, one_line, short_path};
 use crate::workspace::{self, Workspace};
-use crate::{agents, close, control, dialog, hints, input, launch, naming, registry, screen, usage};
+use crate::{accounts, agents, close, control, dialog, hints, input, launch, naming, registry, screen, shell, usage};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -118,7 +118,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("closed", "Closed sessions: resume or forget them"),
     ("screen", "The screen of the session you are working in"),
     ("stop", "Stop what Claude is doing in that session"),
-    ("accounts", "The accounts and their usage"),
+    ("accounts", "The accounts: usage, show or hide, add one"),
     ("guide", "How to use this bot"),
 ];
 
@@ -141,6 +141,7 @@ const GUIDE: &str = "<b>How to use this bot</b>\n\n\
 <b>Workspaces:</b> the sessions of one folder are one workspace. With sessions in more than one folder, the menu has ◀ ▶ to shift between them; it then shows that folder's sessions only.\n\n\
 <b>On a session's card:</b> Screen, Full result, Stop turn, Close, Rename, Model, Next mode.\n\n\
 <b>Closed sessions</b> are kept for 30 days: Resume opens one again, Forget removes it.\n\n\
+<b>Accounts</b> shows each account's usage. <i>All accounts</i> lists every Claude account on the Mac with its command, folder and login: tap one to show or hide it in clb (hidden: no card and not offered for new sessions; its running sessions go on). <i>New account</i> makes one with its own folder and shell command (claude7); its login opens in a Terminal window on the Mac.\n\n\
 <b>Lock</b> (in the menu) makes the bot ignore everything until you unlock it on the Mac.";
 
 fn btn(label: &str, action: &str, sid: &str, arg: &str) -> (String, String) {
@@ -167,7 +168,12 @@ enum Awaiting {
     Nothing,
     Path,
     Flags,
+    /// The name of a new account.
+    AccountName,
 }
+
+/// The longest account name a button carries (Telegram allows 64 bytes of data per button).
+const NAME_IN_BUTTON: usize = 50;
 
 /// The "New session" steps: account, then folder, then (optionally) flags.
 #[derive(Default)]
@@ -212,6 +218,10 @@ fn board_rows(views: &[SessionView]) -> String {
         })
         .collect();
     rows.join("\n")
+}
+
+fn config_time(ctx: &Ctx) -> Option<std::time::SystemTime> {
+    std::fs::metadata(ctx.paths.config()).and_then(|m| m.modified()).ok()
 }
 
 /// A screen to send a little later (after the CLI has drawn it).
@@ -268,6 +278,12 @@ pub struct Bot {
     last_probe: Instant,
     last_scan: Instant,
     last_locked_notice: Option<Instant>,
+    /// The accounts behind the buttons of "New session" (shown ones, by name).
+    pickable: Vec<String>,
+    /// The name a new account is about to get ("New account").
+    new_account: Option<String>,
+    /// When the config file was last read: a change on the Mac (the page, `clb accounts`) is read again.
+    config_seen: Option<std::time::SystemTime>,
 }
 
 impl Bot {
@@ -315,6 +331,28 @@ impl Bot {
             last_probe: Instant::now(),
             last_scan: Instant::now(),
             last_locked_notice: None,
+            pickable: Vec::new(),
+            new_account: None,
+            config_seen: None,
+        }
+        .with_config_time()
+    }
+
+    fn with_config_time(mut self) -> Bot {
+        self.config_seen = config_time(&self.ctx);
+        self
+    }
+
+    /// Read the config again when it changed on the Mac. The paired chat stays the one the bot
+    /// started with.
+    fn reload_config(&mut self) {
+        let now = config_time(&self.ctx);
+        if now == self.config_seen {
+            return;
+        }
+        self.config_seen = now;
+        if let Ok(cfg) = crate::config::Config::load(&self.ctx.paths) {
+            self.ctx.cfg = cfg;
         }
     }
 
@@ -457,6 +495,7 @@ impl Bot {
         self.wizard = Wizard::default();
         self.renaming = None;
         self.hinting = None;
+        self.new_account = None;
     }
 
     pub fn shutdown(&mut self) {
@@ -475,6 +514,7 @@ impl Bot {
                 return;
             }
         };
+        self.reload_config();
         if self.ctx.paths.lock_flag().exists() {
             match incoming {
                 Incoming::Button { id, .. } => {
@@ -560,6 +600,10 @@ impl Bot {
         match self.wizard.awaiting {
             Awaiting::Path => return self.wizard_path(trimmed, None),
             Awaiting::Flags => return self.wizard_flags(trimmed),
+            Awaiting::AccountName => {
+                self.wizard.awaiting = Awaiting::Nothing;
+                return self.account_new(None, Some(trimmed));
+            }
             Awaiting::Nothing => {}
         }
         // `//menu` types a literal `/menu` into the session.
@@ -890,7 +934,7 @@ impl Bot {
             return;
         };
         // These take a few seconds; stop the button's spinner first.
-        let slow = matches!(p.action.as_str(), "cy" | "ns" | "nc" | "nk" | "rs" | "ot" | "fr" | "hc" | "hf" | "hx" | "hm" | "pk" | "dx" | "dw" | "sg");
+        let slow = matches!(p.action.as_str(), "cy" | "ns" | "nc" | "nk" | "rs" | "ot" | "fr" | "hc" | "hf" | "hx" | "hm" | "pk" | "dx" | "dw" | "sg" | "aa" | "at" | "ay" | "al");
         if slow {
             let _ = self.api.answer_callback(query, "");
         }
@@ -911,6 +955,58 @@ impl Bot {
             }
             "ac" => {
                 self.accounts(at);
+                String::new()
+            }
+            // Every Claude account on the Mac, each with a button to show or hide it in clb.
+            "aa" => {
+                self.reset_steps();
+                self.all_accounts(at, "");
+                String::new()
+            }
+            "at" => {
+                let shown = !self.ctx.cfg.accounts.iter().any(|a| a.name == p.arg && !a.hidden);
+                let note = match accounts::set_shown(&self.ctx, &p.arg, shown) {
+                    Ok(done) => {
+                        self.reload_config();
+                        let name = done.name;
+                        let running = registry::list(&self.ctx, false).iter().filter(|v| v.alive && v.meta.account == name).count();
+                        let feed = done.feed.note(&name).map(|n| format!("\n{}", escape(&n))).unwrap_or_default();
+                        match (shown, running) {
+                            (true, _) => format!("<b>{}</b> is shown in clb.{feed}", escape(&name)),
+                            (false, 0) => format!("<b>{}</b> is hidden in clb.", escape(&name)),
+                            (false, n) => format!("<b>{}</b> is hidden in clb; its {n} running session(s) go on.", escape(&name)),
+                        }
+                    }
+                    Err(e) => escape(&e.to_string()),
+                };
+                self.all_accounts(at, &note);
+                String::new()
+            }
+            "al" => {
+                let note = match crate::cli::open_login_in_terminal(&self.ctx, &p.arg) {
+                    Ok(_) => format!(
+                        "Claude's login for <b>{}</b> is open in a Terminal window on the Mac. It goes on in the browser there; when it is done, tap <i>Check again</i>.",
+                        escape(&p.arg)
+                    ),
+                    Err(e) => escape(&e.to_string()),
+                };
+                self.all_accounts(at, &note);
+                String::new()
+            }
+            "an" => {
+                self.reset_steps();
+                self.account_new(at, None);
+                String::new()
+            }
+            "ao" => {
+                self.wizard.awaiting = Awaiting::AccountName;
+                let rows: Rows = vec![vec![btn("Cancel", "aa", "", "")]];
+                self.show(at, "Send the new account's name: a letter, then letters, digits, - or _ (it is also its shell command).", &rows);
+                String::new()
+            }
+            "ay" => {
+                let name = self.new_account.take();
+                self.account_create(at, name.as_deref());
                 String::new()
             }
             "gd" => {
@@ -1445,7 +1541,10 @@ impl Bot {
         let views = registry::list(&self.ctx, false);
         let mut text = String::from("<b>Accounts</b>\n");
         let limits = crate::limits::load(&self.ctx);
-        for a in &self.ctx.cfg.accounts {
+        if self.ctx.cfg.shown().next().is_none() {
+            text.push_str("\nNo account is shown in clb. <i>All accounts</i> lists every one on the Mac.\n");
+        }
+        for a in self.ctx.cfg.shown() {
             let u = usage::read(Path::new(&self.ctx.cfg.usage_dir), &a.usage_key, now);
             let n = views.iter().filter(|v| v.meta.account == a.name).count();
             text.push_str(&format!("\n<b>{}</b> · {n} session(s)\n{}\n", escape(&a.name), escape(&u.line(now))));
@@ -1454,8 +1553,117 @@ impl Bot {
                 text.push_str(&format!("Fable week {:.0}% · read {} ago\n", bar.pct, crate::util::fmt_dur(now.saturating_sub(read.read_at))));
             }
         }
-        let rows: Rows = vec![vec![btn("New session", "n", "", ""), btn("Menu", "m", "", "")]];
+        let hidden = self.ctx.cfg.accounts.iter().filter(|a| a.hidden).count();
+        if hidden > 0 {
+            text.push_str(&format!("\n<i>{hidden} hidden: see All accounts.</i>"));
+        }
+        let rows: Rows = vec![
+            vec![btn("All accounts: show / hide", "aa", "", ""), btn("New account", "an", "", "")],
+            vec![btn("New session", "n", "", ""), btn("Menu", "m", "", "")],
+        ];
         self.show(at, &text, &rows);
+    }
+
+    /// Every Claude account on the Mac (`clb accounts --all`): shown in clb or not, its command,
+    /// folder and login. A button per account shows or hides it.
+    fn all_accounts(&mut self, at: Option<i64>, note: &str) {
+        let found = accounts::all(&self.ctx.cfg);
+        let logins = accounts::logins(&self.ctx.cfg, &found);
+        let views = registry::list(&self.ctx, false);
+        let mut text = String::from("<b>Claude accounts on the Mac</b>\n✅ shown in clb · ⬜ hidden. Tap one to switch it.\n");
+        let mut rows: Rows = Vec::new();
+        let mut buttons: Vec<(String, String)> = Vec::new();
+        for (f, login) in found.iter().zip(&logins) {
+            let mark = if f.shown() { "✅" } else { "⬜" };
+            let running = views.iter().filter(|v| v.alive && f.in_config && v.meta.account == f.name).count();
+            let command = f.command.as_deref().map(|c| format!(" · <code>{}</code>", escape(c))).unwrap_or_default();
+            let mut line = if f.exists { login.line() } else { "never used".to_string() };
+            if running > 0 {
+                line.push_str(&format!(" · {running} running"));
+            }
+            text.push_str(&format!("\n{mark} <b>{}</b>{command} · <code>{}</code>\n      {}", escape(&f.name), escape(&f.folder()), escape(&line)));
+            if f.name.len() <= NAME_IN_BUTTON {
+                buttons.push((format!("{mark} {}", f.name), data("at", "", 0, &f.name)));
+                if login.logged_in != Some(true) {
+                    rows.push(vec![(format!("🔑 Log in {} on the Mac", f.name), data("al", "", 0, &f.name))]);
+                }
+            }
+        }
+        if found.is_empty() {
+            text.push_str("\nNo Claude account was found on the Mac.");
+        }
+        if !note.is_empty() {
+            text.push_str(&format!("\n\n{note}"));
+        }
+        let mut grid: Rows = buttons.chunks(2).map(|pair| pair.to_vec()).collect();
+        grid.extend(rows);
+        grid.push(vec![btn("New account", "an", "", ""), btn("Check again", "aa", "", "")]);
+        grid.push(vec![btn("Accounts", "ac", "", ""), btn("Menu", "m", "", "")]);
+        self.show(at, &text, &grid);
+    }
+
+    /// "New account": the name it gets (the next free claudeN, or the one sent), its folder and
+    /// its shell command, to confirm.
+    fn account_new(&mut self, at: Option<i64>, typed: Option<&str>) {
+        let name = match typed {
+            Some(n) => n.trim().to_string(),
+            None => accounts::next_name(&self.ctx.cfg),
+        };
+        if !accounts::valid_name(&name) {
+            self.wizard.awaiting = Awaiting::AccountName;
+            let rows: Rows = vec![vec![btn("Cancel", "aa", "", "")]];
+            self.say(&format!("<code>{}</code> cannot be a name: a letter, then letters, digits, - or _. Send another one.", escape(&name)), Some(&rows));
+            return;
+        }
+        let home = crate::util::home_dir();
+        let folder = short_path(&accounts::default_folder(&home, &name));
+        let command = match shell::rc_file(&home) {
+            Some(rc) => format!("the command <code>{}</code> in <code>{}</code>", escape(&name), escape(&short_path(&rc))),
+            None => "no shell command (clb writes them for zsh and bash only)".to_string(),
+        };
+        self.new_account = Some(name.clone());
+        let rows: Rows = vec![vec![btn(&format!("Create {name}"), "ay", "", ""), btn("Another name", "ao", "", "")], vec![btn("Cancel", "aa", "", "")]];
+        self.show(
+            at,
+            &format!("<b>New account</b> · <b>{}</b>\nIts own config folder <code>{}</code>, {command}, and a place in clb. Nothing is logged in yet: that comes next, on the Mac.", escape(&name), escape(&folder)),
+            &rows,
+        );
+    }
+
+    fn account_create(&mut self, at: Option<i64>, name: Option<&str>) {
+        let Some(name) = name else {
+            return self.account_new(at, None);
+        };
+        let write_command = shell::rc_file(&crate::util::home_dir()).is_some();
+        match accounts::create(&self.ctx, Some(name), None, write_command) {
+            Ok(made) => {
+                self.reload_config();
+                let a = &made.account;
+                let command = match &made.command {
+                    Some((c, Some(rc))) => format!("\nThe command <code>{}</code> is in <code>{}</code> (a new terminal has it).", escape(c), escape(&short_path(rc))),
+                    Some((c, None)) => format!("\nThe command <code>{}</code> runs it already.", escape(c)),
+                    None => String::new(),
+                };
+                let command = command + &made.feed.note(&a.name).map(|n| format!("\n{}", escape(&n))).unwrap_or_default();
+                let rows: Rows = vec![
+                    vec![(format!("🔑 Log in {} on the Mac", a.name), data("al", "", 0, &a.name))],
+                    vec![btn("All accounts", "aa", "", ""), btn("Menu", "m", "", "")],
+                ];
+                self.show(
+                    at,
+                    &format!(
+                        "<b>{}</b> is added, with its own folder <code>{}</code>.{command}\n\nLog in to it next. Claude's login opens in a Terminal window on the Mac and goes on in the browser there.",
+                        escape(&a.name),
+                        escape(&short_path(Path::new(&a.config_dir)))
+                    ),
+                    &rows,
+                );
+            }
+            Err(e) => {
+                let rows: Rows = vec![vec![btn("Another name", "ao", "", ""), btn("All accounts", "aa", "", "")]];
+                self.show(at, &format!("Not added: {}", escape(&e.to_string())), &rows);
+            }
+        }
     }
 
     fn others(&mut self) {
@@ -1714,17 +1922,22 @@ impl Bot {
         self.recent = recent;
         let now = now_secs();
         let mut rows: Rows = Vec::new();
-        // Config order, always: the list is not sorted by usage and nothing is preselected.
-        for (i, a) in self.ctx.cfg.accounts.iter().enumerate() {
+        // Config order, always: the list is not sorted by usage and nothing is preselected. Hidden
+        // accounts are not offered.
+        self.pickable = self.ctx.cfg.shown().map(|a| a.name.clone()).collect();
+        for (i, a) in self.ctx.cfg.shown().enumerate() {
             let u = usage::read(Path::new(&self.ctx.cfg.usage_dir), &a.usage_key, now);
             rows.push(vec![(format!("{} — {}", a.name, u.short()), data("na", "", 0, &i.to_string()))]);
+        }
+        if self.pickable.is_empty() {
+            rows.push(vec![btn("No account is shown: All accounts", "aa", "", "")]);
         }
         rows.push(vec![btn("Cancel", "nx", "", "")]);
         self.show(at, "<b>New session</b>\nWhich account?", &rows);
     }
 
     fn wizard_account(&mut self, at: Option<i64>, arg: &str) {
-        let Some(account) = arg.parse::<usize>().ok().and_then(|i| self.ctx.cfg.accounts.get(i)).map(|a| a.name.clone()) else {
+        let Some(account) = arg.parse::<usize>().ok().and_then(|i| self.pickable.get(i)).cloned() else {
             return self.wizard_start(at);
         };
         self.wizard.account = Some(account.clone());
@@ -1873,6 +2086,7 @@ impl Bot {
 
     /// Called a few times a second: report what happened in the sessions since the last call.
     pub fn tick(&mut self) {
+        self.reload_config();
         let fresh = self.cache.refresh(&self.ctx);
         if self.ctx.paths.lock_flag().exists() {
             self.delayed.clear();

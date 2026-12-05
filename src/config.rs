@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Account {
     /// The name used everywhere in clb (`clb new --account <name>`).
     pub name: String,
@@ -15,6 +15,24 @@ pub struct Account {
     /// The folder name under the usage directory that holds this account's usage numbers.
     #[serde(default)]
     pub usage_key: String,
+    /// Not shown in clb: no card, not offered for a new session, and `clb new` refuses it. Its
+    /// sessions that are already running keep running and stay listed. (`clb accounts hide`)
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// The lines of one `[[accounts]]` block in the config file.
+fn account_block(a: &Account) -> String {
+    let mut block = format!(
+        "[[accounts]]\nname = {}\nconfig_dir = {}\nusage_key = {}\n",
+        toml_str(&a.name),
+        toml_str(&a.config_dir),
+        toml_str(&a.usage_key)
+    );
+    if a.hidden {
+        block.push_str("hidden = true\n");
+    }
+    block
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -128,11 +146,10 @@ impl Config {
         out.push_str("remote_capacity_file = \"\"\n");
         out.push_str("\n# Accounts, in the order they are shown everywhere. config_dir = \"\" is the default account\n");
         out.push_str("# (started with CLAUDE_CONFIG_DIR unset). clb never picks or switches accounts by itself.\n");
+        out.push_str("# hidden = true leaves an account out of clb (`clb accounts hide <name>`; `clb accounts --all` lists them all).\n");
         for a in accounts {
-            out.push_str("\n[[accounts]]\n");
-            out.push_str(&format!("name = {}\n", toml_str(&a.name)));
-            out.push_str(&format!("config_dir = {}\n", toml_str(&a.config_dir)));
-            out.push_str(&format!("usage_key = {}\n", toml_str(&a.usage_key)));
+            out.push('\n');
+            out.push_str(&account_block(a));
         }
         out.push_str("\n[telegram]\n");
         out.push_str("# The token from @BotFather. Put it here yourself and never share it.\n");
@@ -232,12 +249,8 @@ impl Config {
             .map_or(lines.len(), |i| from + i);
         let mut block = String::new();
         for a in new {
-            block.push_str(&format!(
-                "[[accounts]]\nname = {}\nconfig_dir = {}\nusage_key = {}\n\n",
-                toml_str(&a.name),
-                toml_str(&a.config_dir),
-                toml_str(&a.usage_key)
-            ));
+            block.push_str(&account_block(a));
+            block.push('\n');
         }
         let mut out: Vec<String> = lines[..at].iter().map(|l| l.to_string()).collect();
         if out.last().map_or(false, |l| !l.trim().is_empty()) {
@@ -251,6 +264,56 @@ impl Config {
         toml::from_str::<Config>(&text).context("the new config would not be valid")?;
         write_private(&path, &text)
     }
+
+    /// Show or hide one account of the config file: `hidden = true` in its block, or no such line.
+    /// Everything else in the file (comments, order, the other accounts) stays as it is.
+    pub fn set_hidden(paths: &Paths, name: &str, hidden: bool) -> Result<()> {
+        let path = paths.config();
+        let text = std::fs::read_to_string(&path)?;
+        let lines: Vec<&str> = text.lines().collect();
+        // Each `[[accounts]]` block runs to the next table. Find the one whose name is this account.
+        let starts: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| l.trim() == "[[accounts]]").map(|(i, _)| i).collect();
+        let end_of = |start: usize| lines[start + 1..].iter().position(|l| l.trim().starts_with('[')).map_or(lines.len(), |i| start + 1 + i);
+        let named = |line: &str| {
+            key_of(line.trim()) == Some("name")
+                && toml::from_str::<toml::Table>(line.trim()).ok().and_then(|t| t.get("name").and_then(|v| v.as_str()).map(|v| v == name)).unwrap_or(false)
+        };
+        let Some(&start) = starts.iter().find(|&&s| lines[s + 1..end_of(s)].iter().any(|l| named(l))) else {
+            bail!("no account named {name:?} in {}", path.display());
+        };
+        let end = end_of(start);
+        // The block without its `hidden` line, and `hidden = true` after its last key when hiding
+        // (so a blank line or a comment that follows the block stays after it).
+        let mut block: Vec<String> = lines[start..end].iter().filter(|l| key_of(l.trim()) != Some("hidden")).map(|l| l.to_string()).collect();
+        if hidden {
+            let last_key = block.iter().rposition(|l| key_of(l.trim()).is_some()).unwrap_or(0);
+            block.insert(last_key + 1, "hidden = true".to_string());
+        }
+        let mut out: Vec<String> = lines[..start].iter().map(|l| l.to_string()).collect();
+        out.extend(block);
+        out.extend(lines[end..].iter().map(|l| l.to_string()));
+        let text = out.join("\n") + "\n";
+        let cfg = toml::from_str::<Config>(&text).context("the new config would not be valid")?;
+        if cfg.accounts.iter().find(|a| a.name == name).map(|a| a.hidden) != Some(hidden) {
+            bail!("the account {name:?} could not be changed in {}", path.display());
+        }
+        write_private(&path, &text)
+    }
+
+    /// The accounts that are shown in clb, in the config's order.
+    pub fn shown(&self) -> impl Iterator<Item = &Account> {
+        self.accounts.iter().filter(|a| !a.hidden)
+    }
+}
+
+/// `name = "x"` → `name`; anything that is not a `key = value` line → None.
+fn key_of(line: &str) -> Option<&str> {
+    if line.starts_with('#') {
+        return None;
+    }
+    let (key, _) = line.split_once('=')?;
+    let key = key.trim();
+    (!key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).then_some(key)
 }
 
 /// Write a file that only the owner can read.
@@ -287,8 +350,8 @@ impl Ctx {
 
     pub fn account(&self, name: &str) -> Result<&Account> {
         self.cfg.accounts.iter().find(|a| a.name == name).ok_or_else(|| {
-            let names: Vec<&str> = self.cfg.accounts.iter().map(|a| a.name.as_str()).collect();
-            anyhow!("no account named {:?} (accounts: {})", name, names.join(", "))
+            let names: Vec<&str> = self.cfg.shown().map(|a| a.name.as_str()).collect();
+            anyhow!("no account named {:?} in clb (accounts: {}; `clb accounts --all` lists every one on this Mac)", name, names.join(", "))
         })
     }
 }
@@ -302,8 +365,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths { home: dir.path().to_path_buf() };
         let accounts = vec![
-            Account { name: "claude".into(), config_dir: "".into(), usage_key: "claude".into() },
-            Account { name: "claude3".into(), config_dir: "/x/.claude-account-3".into(), usage_key: "claude-account-3".into() },
+            Account { name: "claude".into(), config_dir: "".into(), usage_key: "claude".into(), ..Default::default() },
+            Account { name: "claude3".into(), config_dir: "/x/.claude-account-3".into(), usage_key: "claude-account-3".into(), ..Default::default() },
         ];
         write_private(&paths.config(), &Config::template(&accounts, "rtl-wrap")).unwrap();
         let cfg = Config::load(&paths).unwrap();
@@ -323,7 +386,7 @@ mod tests {
     fn values_and_accounts_are_added_without_losing_anything() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths { home: dir.path().to_path_buf() };
-        let first = Account { name: "claude".into(), config_dir: "".into(), usage_key: "claude".into() };
+        let first = Account { name: "claude".into(), config_dir: "".into(), usage_key: "claude".into(), ..Default::default() };
         write_private(&paths.config(), &Config::template(&[first.clone()], "")).unwrap();
 
         Config::set_telegram_text(&paths, "token", "123:AB\"c").unwrap();
@@ -335,8 +398,8 @@ mod tests {
         assert_eq!(cfg.telegram.chat_id, 77);
 
         let more = vec![
-            Account { name: "claude7".into(), config_dir: "/x/.claude-account-7".into(), usage_key: "claude-account-7".into() },
-            Account { name: "claude8".into(), config_dir: "/x/.claude-account-8".into(), usage_key: "claude-account-8".into() },
+            Account { name: "claude7".into(), config_dir: "/x/.claude-account-7".into(), usage_key: "claude-account-7".into(), ..Default::default() },
+            Account { name: "claude8".into(), config_dir: "/x/.claude-account-8".into(), usage_key: "claude-account-8".into(), ..Default::default() },
         ];
         Config::add_accounts(&paths, &more).unwrap();
         let cfg = Config::load(&paths).unwrap();
@@ -361,10 +424,47 @@ mod tests {
     }
 
     #[test]
+    fn an_account_is_hidden_and_shown_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { home: dir.path().to_path_buf() };
+        let accounts = vec![
+            Account { name: "claude".into(), config_dir: "".into(), usage_key: "claude".into(), ..Default::default() },
+            Account { name: "claude3".into(), config_dir: "/x/.claude-account-3".into(), usage_key: "claude-account-3".into(), ..Default::default() },
+        ];
+        write_private(&paths.config(), &Config::template(&accounts, "")).unwrap();
+        Config::set_chat_id(&paths, 9).unwrap();
+        let before = std::fs::read_to_string(paths.config()).unwrap();
+
+        Config::set_hidden(&paths, "claude", true).unwrap();
+        let cfg = Config::load(&paths).unwrap();
+        assert!(cfg.accounts[0].hidden && !cfg.accounts[1].hidden);
+        assert_eq!(cfg.shown().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["claude3"]);
+        let text = std::fs::read_to_string(paths.config()).unwrap();
+        assert!(text.contains("usage_key = \"claude\"\nhidden = true\n\n[[accounts]]"), "{text}");
+        // Hiding twice leaves one line; showing again gives back the file as it was.
+        Config::set_hidden(&paths, "claude", true).unwrap();
+        assert_eq!(std::fs::read_to_string(paths.config()).unwrap().lines().filter(|l| *l == "hidden = true").count(), 1);
+        Config::set_hidden(&paths, "claude", false).unwrap();
+        assert_eq!(std::fs::read_to_string(paths.config()).unwrap(), before);
+
+        // The last account, right before the telegram part.
+        Config::set_hidden(&paths, "claude3", true).unwrap();
+        let cfg = Config::load(&paths).unwrap();
+        assert!(cfg.accounts[1].hidden);
+        assert_eq!(cfg.telegram.chat_id, 9);
+        assert!(Config::is_private(&paths));
+        assert!(Config::set_hidden(&paths, "nobody", true).is_err());
+        // A hidden account written by add_accounts keeps its line.
+        let extra = Account { name: "claude7".into(), config_dir: "/x/.claude-account-7".into(), usage_key: "claude-account-7".into(), hidden: true };
+        Config::add_accounts(&paths, &[extra]).unwrap();
+        assert!(Config::load(&paths).unwrap().accounts[2].hidden);
+    }
+
+    #[test]
     fn duplicate_account_names_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths { home: dir.path().to_path_buf() };
-        let a = Account { name: "a".into(), config_dir: "".into(), usage_key: "claude".into() };
+        let a = Account { name: "a".into(), config_dir: "".into(), usage_key: "claude".into(), ..Default::default() };
         write_private(&paths.config(), &Config::template(&[a.clone(), a], "")).unwrap();
         assert!(Config::load(&paths).is_err());
     }
