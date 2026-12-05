@@ -1114,3 +1114,133 @@ fn snippets_through_the_page() {
     assert_eq!(page.ok("snippet-rm", json!({"name": "db password"}))["removed"], false);
     assert_eq!(page.ok("state", json!({}))["snippets"].as_array().unwrap().len(), 1);
 }
+
+/// A pretend home folder: the default account, a logged-out `~/.claude-account-2` and its command.
+fn pretend_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join(".claude")).unwrap();
+    std::fs::create_dir(home.path().join(".claude-account-2")).unwrap();
+    std::fs::write(home.path().join(".claude-account-2/logged-out"), "").unwrap();
+    std::fs::write(home.path().join(".zshrc"), "claude2() {\n  CLAUDE_CONFIG_DIR=\"$HOME/.claude-account-2\" claude \"$@\"\n}\n").unwrap();
+    home
+}
+
+#[test]
+fn every_account_through_the_page() {
+    let env = Env::new();
+    let home = pretend_home();
+    let home_dir = home.path().display().to_string();
+    let logins = home.path().join("logins.txt").display().to_string();
+    let vars = [("HOME", home_dir.as_str()), ("SHELL", "/bin/zsh"), ("ZDOTDIR", ""), ("FAKE_CLAUDE_EMAIL", "me@example.com"), ("FAKE_CLAUDE_LOGINS", logins.as_str())];
+    let page = Page::start_with(&env, &vars);
+    let names = |state: &Value| -> Vec<(String, bool)> {
+        state["accounts"].as_array().unwrap().iter().map(|a| (a["name"].as_str().unwrap().to_string(), a["hidden"].as_bool().unwrap())).collect()
+    };
+
+    // Every account on the Mac, with its command, folder and login, and what a new one would be.
+    let all = page.ok("accounts-all", json!({}));
+    let listed: Vec<&str> = all["accounts"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
+    assert_eq!(listed, ["main", "second", "claude2"]);
+    let main = &all["accounts"][0];
+    assert_eq!((main["shown"].clone(), main["command"].clone(), main["folder"].clone()), (json!(true), json!("claude"), json!("~/.claude")));
+    assert_eq!((main["logged_in"].clone(), main["email"].clone(), main["plan"].clone()), (json!(true), json!("me@example.com"), json!("Max 20x")));
+    assert_eq!(all["accounts"][1]["exists"], false);
+    let two = &all["accounts"][2];
+    assert_eq!((two["shown"].clone(), two["in_config"].clone(), two["logged_in"].clone(), two["command"].clone()), (json!(false), json!(false), json!(false), json!("claude2")));
+    assert_eq!(all["next"], json!({"name": "claude3", "folder": "~/.claude-account-3"}));
+    assert_eq!(all["rc"], "~/.zshrc");
+
+    // The switch: showing claude2 adds it to clb; hiding main takes its card away and refuses new sessions.
+    assert_eq!(page.ok("account-show", json!({"name": "claude2", "shown": true}))["name"], "claude2");
+    page.ok("account-show", json!({"name": "main", "shown": false}));
+    let state = page.ok("state", json!({}));
+    assert_eq!(names(&state), [("main".to_string(), true), ("second".to_string(), false), ("claude2".to_string(), false)]);
+    let (code, refused) = page.api("new", json!({"account": "main", "path": env.work_dir()}));
+    assert_eq!(code, 400);
+    assert!(refused["error"].as_str().unwrap().contains("hidden"), "{refused}");
+    assert_eq!(page.ok("accounts-all", json!({}))["accounts"][0]["shown"], false);
+    let (code, _) = page.api("account-show", json!({"name": "main"}));
+    assert_eq!(code, 400, "it says which way");
+
+    // A change made in the terminal reaches the page by itself.
+    let shown = env.command(&["accounts", "show", "main"]).env("HOME", &home_dir).output().unwrap();
+    assert!(shown.status.success());
+    until(&page, "state", "main is shown again", |state| state["accounts"][0]["hidden"] == false);
+
+    // A new account: its folder, its command in ~/.zshrc, its place in clb.
+    let made = page.ok("account-add", json!({"name": "", "dir": "", "command": true}));
+    assert_eq!(made, json!({"name": "claude3", "folder": "~/.claude-account-3", "command": "claude3", "rc": "~/.zshrc", "folder_existed": false, "note": null}), "no usage feed here: nothing to say about it");
+    assert!(home.path().join(".claude-account-3").is_dir());
+    assert!(std::fs::read_to_string(home.path().join(".zshrc")).unwrap().contains("claude3() { CLAUDE_CONFIG_DIR=\"$HOME/.claude-account-3\" claude \"$@\"; }"));
+    assert!(names(&page.ok("state", json!({}))).contains(&("claude3".to_string(), false)));
+    let (code, taken) = page.api("account-add", json!({"name": "claude3"}));
+    assert_eq!(code, 400);
+    assert!(taken["error"].as_str().unwrap().contains("already"), "{taken}");
+    let made = page.ok("account-add", json!({"name": "solo", "dir": home.path().join("solo").display().to_string(), "command": false}));
+    assert_eq!((made["command"].clone(), made["folder"].clone()), (Value::Null, json!("~/solo")));
+
+    // Log in: Claude's own login in a Terminal window (the tests open nothing); what that window
+    // runs logs in to the account's own folder.
+    page.ok("account-login", json!({"name": "claude3"}));
+    let script = env.home.path().join("run/login-claude3.command");
+    let text = std::fs::read_to_string(&script).unwrap();
+    assert!(text.contains("accounts login claude3"), "{text}");
+    let ran = Command::new("/bin/sh").arg(&script).envs(vars.iter().map(|(k, v)| (k.to_string(), v.to_string()))).output().unwrap();
+    assert!(String::from_utf8_lossy(&ran.stdout).contains("claude3: logged in · me@example.com"), "{}", String::from_utf8_lossy(&ran.stdout));
+    assert_eq!(std::fs::read_to_string(&logins).unwrap(), format!("{}/.claude-account-3\n", home_dir));
+    let (code, _) = page.api("account-login", json!({"name": "nobody"}));
+    assert_eq!(code, 400);
+}
+
+/// A file put into a message on the page: its bytes as the whole body, its name in the address.
+fn upload(page: &Page, name: &str, bytes: &[u8]) -> (u16, Value) {
+    let url = page.url(&format!("/api/upload?name={}", name.replace(' ', "%20")));
+    let (status, text) = answer(ureq::post(&url).set("X-Clb-Key", &page.key).send_bytes(bytes));
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+#[test]
+fn files_and_pictures_in_a_message_through_the_page() {
+    let env = Env::new();
+    let page = Page::start(&env);
+    let id = page.ok("new", json!({"account": "second", "path": env.work_dir()}))["id"].as_str().unwrap().to_string();
+    page.wait_kind(&id, "idle");
+
+    // Kept on the Mac, private, under a safe name; a picture is known by its content.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01";
+    let (status, shot) = upload(&page, "Screen Shot 1.png", PNG);
+    assert_eq!(status, 200, "{shot}");
+    assert_eq!(shot["image"], true);
+    let shot_token = shot["file"].as_str().unwrap().to_string();
+    assert!(shot_token.ends_with("-Screen-Shot-1.png"), "{shot}");
+    let files = env.home.path().join("files");
+    assert_eq!(std::fs::read(files.join(&shot_token)).unwrap(), PNG);
+    assert_eq!(std::fs::metadata(&files).unwrap().permissions().mode() & 0o777, 0o700);
+    let (_, notes) = upload(&page, "notes.txt", b"three notes");
+    assert_eq!(notes["image"], false);
+    let notes_path = notes["path"].as_str().unwrap().to_string();
+    assert!(notes_path.starts_with(&files.display().to_string()), "{notes}");
+    // Not a picture, whatever its name says.
+    assert_eq!(upload(&page, "fake.png", b"not a picture").1["image"], false);
+    // Nothing, or no key: refused.
+    assert_eq!(upload(&page, "empty.txt", b"").0, 400);
+    let (status, _) = answer(ureq::post(&page.url("/api/upload?name=x.txt")).send_bytes(b"x"));
+    assert_eq!(status, 401);
+
+    // The message: the picture's path is pasted on its own, so Claude attaches it ([Image #N] in
+    // its box); any other file is named by its path.
+    let text = "look at [Image #1] and [File #2 notes.txt], then [Image #1] again";
+    let marks = json!({"[Image #1]": shot_token, "[File #2 notes.txt]": notes["file"], "[Image #9]": "not-used.png"});
+    page.ok("send", json!({"id": id, "text": text, "files": marks}));
+    page.wait_result(&id, &format!("echo: look at [Image #1] and {notes_path}, then [Image #2] again"));
+
+    // A mark whose file is not there, or a token that is a path, is refused and nothing is typed.
+    for token in ["gone-file.png", "../config.toml", "/etc/passwd"] {
+        let (status, value) = page.api("send", json!({"id": id, "text": "see [Image #1]", "files": {"[Image #1]": token}}));
+        assert_eq!(status, 400, "{token}: {value}");
+        assert!(value["error"].as_str().unwrap().contains("[Image #1]"), "{value}");
+    }
+    // Plain text is sent as before.
+    page.ok("send", json!({"id": id, "text": "only [text]", "files": {}}));
+    page.wait_result(&id, "echo: only [text]");
+}

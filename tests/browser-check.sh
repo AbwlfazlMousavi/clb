@@ -39,8 +39,12 @@ cleanup() {
 trap cleanup EXIT
 
 # A pretend home folder, so "Look for new accounts" finds exactly one (and never the real ones),
-# and CLB_OPEN so that "Open in Terminal" opens nothing for real.
-mkdir -p "$HOME_DIR/home/.claude-account-7"
-HOME="$HOME_DIR/home" CLB_OPEN=/usr/bin/true "$CLB" gui -d --no-open >/dev/null
+# and CLB_OPEN so that "Open in Terminal" opens nothing for real. claude9 is not logged in: it is
+# not added by "Look for new accounts", and All accounts offers to log in to it. A new account's
+# shell command goes into the pretend home's .zshrc (ZDOTDIR would point elsewhere).
+mkdir -p "$HOME_DIR/home/.claude-account-7" "$HOME_DIR/home/.claude-account-9"
+touch "$HOME_DIR/home/.claude-account-9/logged-out"
+unset ZDOTDIR
+HOME="$HOME_DIR/home" SHELL=/bin/zsh CLB_OPEN=/usr/bin/true "$CLB" gui -d --no-open >/dev/null
 LINK=$(python3 -c "import json;d=json.load(open('$HOME_DIR/run/gui.json'));print('http://127.0.0.1:%s/#k=%s' % (d['port'], d['key']))")
 node "$ROOT/tests/browser-check.mjs" "$LINK" "$HOME_DIR/work" "$HOME_DIR/shots"

@@ -12,7 +12,7 @@ use crate::config::{write_private, Config, Ctx};
 use crate::keys::Key;
 use crate::state::{SessionView, Status};
 use crate::util::{fmt_dur, home_dir, now_secs, one_line, pid_alive, short_path, sleep_ms};
-use crate::{accounts, agents, close, control, daemon, dialog, doctor, folders, hints, input, launch, naming, recent, registry, screen, usage};
+use crate::{accounts, agents, close, control, daemon, dialog, doctor, files, folders, hints, input, launch, naming, recent, registry, screen, shell, usage};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::io::Read;
@@ -33,7 +33,7 @@ pub const SESSION: &str = "clb-gui";
 const MAX_BODY: usize = 256 * 1024;
 const WORKERS: usize = 4;
 /// Only this page's own files may load or run; nothing from anywhere else.
-const CONTENT_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CONTENT_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 pub struct Options {
     pub detach: bool,
@@ -78,6 +78,8 @@ struct App {
     pair_cancel: Arc<AtomicBool>,
     /// How busy this Mac (and the second machine, when there is one) is, read by a thread of its own.
     hardware: Arc<Mutex<Vec<crate::hardware::Machine>>>,
+    /// When the config file was last read: one changed elsewhere (`clb accounts hide`, the bot) is read again.
+    config_seen: Mutex<Option<std::time::SystemTime>>,
 }
 
 impl App {
@@ -87,8 +89,17 @@ impl App {
 
     fn reload(&self) {
         let mut ctx = self.ctx.write().unwrap_or_else(|p| p.into_inner());
+        *self.config_seen.lock().unwrap_or_else(|p| p.into_inner()) = config_time(&ctx);
         if let Ok(cfg) = Config::load(&ctx.paths) {
             ctx.cfg = cfg;
+        }
+    }
+
+    /// Read the config again when it changed since it was last read.
+    fn reload_if_changed(&self) {
+        let now = config_time(&self.ctx());
+        if now != *self.config_seen.lock().unwrap_or_else(|p| p.into_inner()) {
+            self.reload();
         }
     }
 
@@ -105,7 +116,7 @@ pub const PARITY: &[(&str, &[&str])] = &[
     // (finding the accounts on this Mac) is "Look for new accounts".
     ("init", &["accounts-rescan"]),
     ("doctor", &["doctor"]),
-    ("accounts", &["state", "doctor", "accounts-rescan"]),
+    ("accounts", &["state", "doctor", "accounts-rescan", "accounts-all", "account-add", "account-login", "account-show"]),
     ("new", &["new", "attach"]),
     ("ls", &["state", "others"]),
     ("ws", &["state"]),
@@ -141,6 +152,10 @@ pub const PARITY: &[(&str, &[&str])] = &[
 
 /// What an API call answers: a JSON value, or a status with a JSON error.
 type Answer = std::result::Result<Value, (u16, Value)>;
+
+fn config_time(ctx: &Ctx) -> Option<std::time::SystemTime> {
+    std::fs::metadata(ctx.paths.config()).and_then(|m| m.modified()).ok()
+}
 
 fn fail(status: u16, message: impl std::fmt::Display) -> (u16, Value) {
     (status, json!({"error": message.to_string()}))
@@ -295,7 +310,9 @@ fn serve(ctx: Ctx, port: u16, open: bool) -> Result<i32> {
         signal_hook::flag::register(signal, stop.clone())?;
     }
     let server = Arc::new(server);
+    let config_seen = Mutex::new(config_time(&ctx));
     let app = Arc::new(App {
+        config_seen,
         ctx: RwLock::new(ctx),
         key,
         port,
@@ -406,6 +423,14 @@ fn handle(app: &App, mut request: Request) {
             if !header(&request, "X-Clb-Key").map_or(false, |k| same_key(k, &app.key)) {
                 return send(request, fail(401, "this link is no longer valid; run `clb gui` again"));
             }
+            // A file put into a message: its bytes are the whole body, not JSON.
+            if p == "/api/upload" {
+                let answer = match upload(app, &mut request) {
+                    Ok(value) => (200, value),
+                    Err(failure) => failure,
+                };
+                return send(request, answer);
+            }
             if request.body_length().map_or(false, |n| n > MAX_BODY) {
                 return send(request, fail(413, "the text is too long"));
             }
@@ -448,7 +473,9 @@ fn api(app: &App, name: &str, body: &Value) -> Answer {
             if body.get("bind").and_then(Value::as_u64) != Some(view.dialog_seq) {
                 return Err((409, json!({"error": "the screen changed, so nothing was sent; look at it again", "stale": true})));
             }
-            match input::answer(ctx, &view.meta.id, body.get("text").and_then(Value::as_str).unwrap_or(""), "gui") {
+            // A file in the answer is named by its path.
+            let parts = files::parts(&ctx.paths, body.get("text").and_then(Value::as_str).unwrap_or(""), &marks(body)).map_err(|e| fail(400, e))?;
+            match input::answer(ctx, &view.meta.id, &input::flat(&parts), "gui") {
                 Ok(()) => Ok(json!({"ok": true})),
                 Err(e) if e.downcast_ref::<input::DialogOpen>().is_some() => Err((409, json!({"error": e.to_string(), "dialog": true}))),
                 Err(e) => Err(fail(400, e)),
@@ -624,6 +651,32 @@ fn api(app: &App, name: &str, body: &Value) -> Answer {
             app.reload();
             Ok(json!({"added": added.iter().map(|a| a.name.clone()).collect::<Vec<_>>()}))
         }
+        // `clb accounts --all`: every Claude account on this Mac, shown in clb or not.
+        "accounts-all" => Ok(all_accounts(ctx)),
+        // `clb accounts show` / `clb accounts hide`
+        "account-show" => {
+            let shown = body.get("shown").and_then(Value::as_bool).ok_or_else(|| fail(400, "say whether to show it"))?;
+            let done = accounts::set_shown(ctx, &text("name"), shown).map_err(|e| fail(400, e))?;
+            app.reload();
+            Ok(json!({"name": done.name, "shown": shown, "note": done.feed.note(&done.name)}))
+        }
+        // `clb accounts add`
+        "account-add" => {
+            let write_command = body.get("command").and_then(Value::as_bool).unwrap_or(true);
+            let made = accounts::create(ctx, Some(&text("name")), Some(&text("dir")), write_command).map_err(|e| fail(400, e))?;
+            app.reload();
+            let (command, rc) = match &made.command {
+                Some((command, rc)) => (json!(command), json!(rc.as_ref().map(|p| short_path(p)))),
+                None => (Value::Null, Value::Null),
+            };
+            Ok(json!({"name": made.account.name, "folder": short_path(Path::new(&made.account.config_dir)), "command": command, "rc": rc, "folder_existed": made.folder_existed, "note": made.feed.note(&made.account.name)}))
+        }
+        // `clb accounts login`, in a Terminal window: Claude's login opens the browser on this Mac.
+        "account-login" => {
+            let found = accounts::find(&ctx.cfg, &text("name")).map_err(|e| fail(400, e))?;
+            crate::cli::open_login_in_terminal(ctx, &found.name).map_err(|e| fail(400, e))?;
+            Ok(json!({"name": found.name}))
+        }
         "telegram" => Ok(telegram_status(app)),
         "telegram-save" => telegram_save(app, body),
         // `clb serve -d` and `clb stop`
@@ -779,10 +832,11 @@ fn kind(status: &Status) -> &'static str {
 }
 
 fn state(app: &App) -> Value {
-    // A pairing that just finished changed the config.
+    // A pairing that just finished changed the config; so may `clb accounts` or the bot.
     if matches!(app.pairing(), Pairing::Done { .. }) && app.ctx().cfg.telegram.chat_id == 0 {
         app.reload();
     }
+    app.reload_if_changed();
     let ctx = app.ctx();
     let ctx = &ctx;
     let views = {
@@ -796,7 +850,8 @@ fn state(app: &App) -> Value {
         None => Value::Null,
     };
     let limits = crate::limits::load(ctx);
-    // The accounts in the config's order. Nothing here ranks or recommends one.
+    // The accounts in the config's order, hidden ones too (marked, so that their running sessions
+    // keep their colour). Nothing here ranks or recommends one.
     let accounts: Vec<Value> = ctx
         .cfg
         .accounts
@@ -805,6 +860,7 @@ fn state(app: &App) -> Value {
             let u = usage::read(Path::new(&ctx.cfg.usage_dir), &a.usage_key, now);
             json!({
                 "name": a.name,
+                "hidden": a.hidden,
                 "five_hour": window(&u.five_hour),
                 "seven_day": window(&u.seven_day),
                 "seen_ago": if u.seen == 0 { Value::Null } else { json!(fmt_dur(now.saturating_sub(u.seen))) },
@@ -872,6 +928,39 @@ fn state(app: &App) -> Value {
     })
 }
 
+/// `clb accounts --all` for the page: each account with its login, and what a new one would be.
+fn all_accounts(ctx: &Ctx) -> Value {
+    let found = accounts::all(&ctx.cfg);
+    let logins = accounts::logins(&ctx.cfg, &found);
+    let views = registry::list(ctx, false);
+    let list: Vec<Value> = found
+        .iter()
+        .zip(&logins)
+        .map(|(f, login)| {
+            json!({
+                "name": f.name,
+                "command": f.command,
+                "folder": f.folder(),
+                "shown": f.shown(),
+                "in_config": f.in_config,
+                "exists": f.exists,
+                "logged_in": login.logged_in,
+                "email": login.email,
+                "plan": login.plan,
+                "running": views.iter().filter(|v| v.alive && f.in_config && v.meta.account == f.name).count(),
+            })
+        })
+        .collect();
+    let home = home_dir();
+    let next = accounts::next_name(&ctx.cfg);
+    json!({
+        "accounts": list,
+        // Where a new account's shell command is written (None: a shell clb does not write for).
+        "rc": shell::rc_file(&home).map(|p| short_path(&p)),
+        "next": {"name": next, "folder": short_path(&accounts::default_folder(&home, &next))},
+    })
+}
+
 fn screen_of(app: &App, body: &Value) -> Answer {
     let view = session(app, body)?;
     let ctx = app.ctx();
@@ -924,6 +1013,63 @@ fn screen_of(app: &App, body: &Value) -> Answer {
     }))
 }
 
+/// The files a message from the page names: each mark in its text (`[Image #1]`, `[File #2 a.pdf]`)
+/// and the kept file it stands for (see `upload`).
+fn marks(body: &Value) -> Vec<(String, String)> {
+    body.get("files")
+        .and_then(Value::as_object)
+        .map(|files| files.iter().filter_map(|(mark, token)| Some((mark.clone(), token.as_str()?.to_string()))).collect())
+        .unwrap_or_default()
+}
+
+/// A file dropped on the message box, pasted into it or attached: its bytes are the body, its
+/// name is in the address (`/api/upload?name=…`). It is kept in `~/.clb/files`; the page puts a
+/// mark for it into the message and names the kept file when the message is sent.
+fn upload(app: &App, request: &mut Request) -> Answer {
+    let name = query_value(request.url(), "name").unwrap_or_default();
+    let too_large = || fail(413, format!("the file is larger than {} MB", files::MAX_SIZE / 1024 / 1024));
+    if request.body_length().map_or(false, |n| n > files::MAX_SIZE) {
+        return Err(too_large());
+    }
+    let mut raw = Vec::new();
+    if request.as_reader().take(files::MAX_SIZE as u64 + 1).read_to_end(&mut raw).is_err() {
+        return Err(fail(400, "the file could not be read"));
+    }
+    if raw.len() > files::MAX_SIZE {
+        return Err(too_large());
+    }
+    if raw.is_empty() {
+        return Err(fail(400, "the file is empty"));
+    }
+    let kept = files::keep(&app.ctx().paths, &name, &raw).map_err(|e| fail(400, e))?;
+    Ok(json!({"file": kept.token, "image": kept.image, "size": raw.len(), "path": kept.path.display().to_string()}))
+}
+
+/// One value of the address's query, decoded (`%20` and `+` are spaces).
+fn query_value(url: &str, key: &str) -> Option<String> {
+    let query = url.split_once('?')?.1.split('#').next().unwrap_or("");
+    let raw = query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        (k == key).then_some(v)
+    })?;
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[i], hex) {
+            (b'+', _) => out.push(b' '),
+            (b'%', Some(b)) => {
+                out.push(b);
+                i += 2;
+            }
+            (b, _) => out.push(b),
+        }
+        i += 1;
+    }
+    Some(String::from_utf8_lossy(&out).to_string())
+}
+
 fn send_text(app: &App, body: &Value) -> Answer {
     let view = session(app, body)?;
     let text = body.get("text").and_then(Value::as_str).unwrap_or("");
@@ -931,7 +1077,9 @@ fn send_text(app: &App, body: &Value) -> Answer {
     // `clb send --now`: with Claude's "send now" keys, so it is not queued behind the running step.
     let now = body.get("now").and_then(Value::as_bool).unwrap_or(false);
     let ctx = app.ctx();
-    let sent = if now { input::send_text_now(&ctx, &view.meta.id, text, "gui", force) } else { input::send_text(&ctx, &view.meta.id, text, "gui", force) };
+    // Files in the message: a picture's path is pasted on its own, so Claude attaches the picture.
+    let parts = files::parts(&ctx.paths, text, &marks(body)).map_err(|e| fail(400, e))?;
+    let sent = input::send_parts(&ctx, &view.meta.id, &parts, "gui", force, now);
     match sent {
         Ok(sent) => Ok(json!({"queued": sent.queued, "command": sent.command, "confirmed": sent.confirmed})),
         // A dialog is open: the text was not typed. The page shows this and offers "send anyway".
@@ -1083,6 +1231,15 @@ mod tests {
     }
 
     #[test]
+    fn a_file_name_in_the_address() {
+        assert_eq!(query_value("/api/upload?name=Screen%20Shot%20%DA%AF.png", "name").as_deref(), Some("Screen Shot گ.png"));
+        assert_eq!(query_value("/api/upload?x=1&name=a+b.txt", "name").as_deref(), Some("a b.txt"));
+        assert_eq!(query_value("/api/upload?name=100%.txt%2", "name").as_deref(), Some("100%.txt%2"));
+        assert_eq!(query_value("/api/upload", "name"), None);
+        assert_eq!(query_value("/api/upload?other=1", "name"), None);
+    }
+
+    #[test]
     fn everything_the_command_line_does_is_on_the_page() {
         let server = include_str!("mod.rs");
         for command in crate::cli::command_names() {
@@ -1130,11 +1287,17 @@ mod tests {
             ("new -- flags", "flags: $('new-flags').value"),
             ("accounts --check", "login.logged_in"),
             ("accounts --rescan", "'accounts-rescan'"),
+            ("accounts --all", "'accounts-all'"),
+            ("accounts add", "'account-add'"),
+            ("accounts add --dir", "dir: $('acc-dir').value"),
+            ("accounts add --no-command", "command: $('acc-command').checked"),
+            ("accounts login", "'account-login'"),
+            ("accounts show / hide", "'account-show'"),
             ("gui --stop", "'stop-page'"),
         ] {
             assert!(SCRIPT.contains(needle), "`clb {option}` is not reachable on the page (looked for {needle})");
         }
-        for id in ["btn-setup", "btn-telegram", "btn-terminal", "btn-close-all", "history", "new-attach", "tg-pair", "tg-start", "tg-stop", "tg-lock", "tg-unlock", "setup-rescan", "setup-stop"] {
+        for id in ["btn-setup", "btn-telegram", "btn-terminal", "btn-close-all", "history", "new-attach", "tg-pair", "tg-start", "tg-stop", "tg-lock", "tg-unlock", "setup-rescan", "setup-stop", "btn-accounts", "dlg-accounts", "acc-list", "acc-add"] {
             assert!(INDEX.contains(&format!("id=\"{id}\"")), "the page has no element {id}");
             assert!(SCRIPT.contains(&format!("$('{id}')")), "the script never uses {id}");
         }

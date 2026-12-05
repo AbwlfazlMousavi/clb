@@ -27,6 +27,7 @@
 <section class="accounts-wrap" aria-labelledby="accounts-title">
   <div class="section-head">
     <h2 id="accounts-title">Accounts</h2>
+    <button id="btn-accounts" type="button" class="small" title="Every Claude account on this Mac: show or hide each one here, log in, or add a new one">All accounts</button>
   </div>
   <div id="accounts" class="accounts"></div>
 </section>
@@ -119,12 +120,17 @@
       <ul id="hints" class="hints" role="listbox" aria-label="What Claude suggests" hidden></ul>
       <button id="suggestion" class="suggestion" type="button" hidden></button>
       <form id="composer" class="composer">
-        <label class="visually-hidden" for="text">Text to type into the session</label>
-        <textarea id="text" rows="2" dir="auto" placeholder="Message Claude…"></textarea>
+        <div class="composer-main">
+          <label class="visually-hidden" for="text">Text to type into the session</label>
+          <textarea id="text" rows="2" dir="auto" placeholder="Message Claude… (drop or paste files and pictures here)"></textarea>
+          <ul id="blocks" class="blocks" aria-label="Files and pasted text in the message" hidden></ul>
+        </div>
         <div class="composer-side">
           <button id="btn-send" class="primary" type="submit">Send</button>
           <button id="btn-now" type="button" hidden>Send now</button>
           <button id="btn-force" type="button" hidden>Send anyway</button>
+          <button id="btn-attach" type="button" class="small" title="Put files or pictures into the message (you can also drop or paste them)">Attach</button>
+          <input id="attach-input" type="file" multiple hidden>
         </div>
       </form>
     </div>
@@ -254,9 +260,10 @@
     </div>
 
     <h3>Accounts</h3>
-    <p>The page uses the Claude accounts listed in clb's config file. If you logged in to another account on this Mac since then, it can be added. Nothing else in the config is changed, and no account is ever removed here.</p>
+    <p>The page uses the Claude accounts listed in clb's config file. If you logged in to another account on this Mac since then, it can be added. Nothing else in the config is changed, and no account is ever removed here. <b>All accounts</b> lists every Claude account on this Mac, with a switch to show or hide each one, and adds new ones.</p>
     <div class="row">
       <button id="setup-rescan" type="button">Look for new accounts</button>
+      <button id="setup-accounts" type="button">All accounts</button>
       <span id="rescan-result" class="hint"></span>
     </div>
 
@@ -266,6 +273,36 @@
       <button id="setup-stop" type="button" class="danger">Stop serving this page</button>
     </div>
     <p class="hint">Stopping the page closes no session. Start it again with <code>clb gui</code> in a terminal.</p>
+  </div>
+</dialog>
+
+<dialog id="dlg-accounts" class="help" aria-labelledby="acc-title">
+  <div class="help-head">
+    <h2 id="acc-title">Claude accounts on this Mac</h2>
+    <div class="row">
+      <button id="acc-refresh" type="button" title="Ask each account again whether it is logged in">Check again</button>
+      <button id="acc-close" type="button">Close</button>
+    </div>
+  </div>
+  <div class="help-body">
+    <p class="hint">Each account has its own config folder and its own login. The switch says whether clb shows it. A hidden account has no card and is not offered for new sessions, here, in the bot and in the terminal; its running sessions go on. Its folder and login are not touched.</p>
+    <ul id="acc-list" class="acc-list" aria-label="Every Claude account on this Mac"></ul>
+    <p id="acc-loading" class="hint">Looking…</p>
+
+    <h3>Add an account</h3>
+    <p>A new account gets a config folder of its own and a shell command of its own, such as <code>claude7</code>, to run it in a terminal too. Then press <b>Log in</b> on its row: Claude's own login opens in a Terminal window and in your browser.</p>
+    <form id="form-acc-add" class="acc-add">
+      <label for="acc-name">Name <span class="optional">(also its command)</span></label>
+      <input id="acc-name" type="text" autocomplete="off" spellcheck="false" maxlength="40" dir="ltr">
+      <label for="acc-dir">Config folder <span class="optional">(optional)</span></label>
+      <input id="acc-dir" type="text" autocomplete="off" spellcheck="false" dir="ltr">
+      <label class="tick"><input id="acc-command" type="checkbox" checked> <span id="acc-command-text">Add the command to your shell</span></label>
+      <p id="acc-error" class="error" role="alert" hidden></p>
+      <p id="acc-done" class="hint" role="status" hidden></p>
+      <div class="row">
+        <button id="acc-add" type="submit" class="primary">Add account</button>
+      </div>
+    </form>
   </div>
 </dialog>
 
@@ -347,6 +384,9 @@
 
     <h3>While Claude is working: send now</h3>
     <p>Text you send while Claude is working is queued: Claude takes it after the step it is on. <b>Send now</b> (shown while the session is busy; also <kbd>Ctrl</kbd>+<kbd>Enter</kbd> or <kbd>⌘</kbd>+<kbd>Enter</kbd> in the text box) sends it with Claude's own "send now" keys, <kbd>Ctrl</kbd>+<kbd>X</kbd> <kbd>Ctrl</kbd>+<kbd>S</kbd>: Claude takes it, and anything queued before, right away. With an empty text box the button sends what is queued already.</p>
+    <h3>Files, pictures and long pastes</h3>
+    <p>As in Claude's own input box. Drop files or pictures anywhere on the page, paste a picture (a screenshot, say), or press <b>Attach</b>: a picture goes into the message as <code>[Image #1]</code>, any other file as <code>[File #2 name]</code>. A paste with three or more line breaks, or longer than 800 characters, is folded into <code>[Pasted text #3 +30 lines]</code>; paste the same text again, or press <b>Expand</b> under the box, and the whole text is in the box. Under the box each of them is listed (hold the pointer on a folded paste to read it), with × to take it out.</p>
+    <p>A file goes to this Mac when you put it in (at most 32 MB) and is kept in <code>~/.clb/files</code> for 30 days. When you send, Claude gets each picture attached, as if it were dropped into its terminal, and each other file as its path, which it can read.</p>
 
     <h3>Claude's suggested next prompt</h3>
     <p>Some seconds after a turn Claude shows a suggested next prompt, dimmed, in its input box. The page shows it above the text box ("Claude suggests: …"). Click it and it is put into the text box, where you can change it before you send it.</p>
@@ -359,6 +399,11 @@
     <p>The bar shows every running session as a stretch in the colour of its state, with a count per state: working, waiting for a shell, asking you, idle, stopped with an error. Next to it are the machines: this Mac, and a second machine when <code>remote_host</code> in the config names one, each with three small bars for <b>C</b>PU, memo<b>R</b>y and <b>G</b>PU. A bar turns amber from 70% and red from 90%; the exact numbers (and why the second machine is busy, when it says) are in the tooltip. The second machine is asked over ssh every 20 seconds.</p>
     <p><b>Accounts</b> show two rings: how much of the 5-hour and of the 7-day limit is used (Claude reports those to its status line). The Fable models have a weekly limit of their own, which Claude shows only on its <code>/usage</code> screen. The small <b>⟳</b> button on an account's card reads it from there: clb opens <code>/usage</code> for a moment in a session of that account that waits for a prompt, reads the bars and closes it. It then appears as a third ring, with how long ago it was read in its tooltip.</p>
     <p>On a session's card, under its name, are its account (with that account's colour dot, the same as on the account's card) and its model.</p>
+
+    <h3>All accounts: show, hide, add, log in</h3>
+    <p><b>All accounts</b> (next to the account cards) lists every Claude account on this Mac: the ones in clb's config, the config folders in your home folder (<code>~/.claude</code>, <code>~/.claude-account-N</code>) and the folders your own shell commands run Claude with (<code>claude3() { CLAUDE_CONFIG_DIR=… claude "$@"; }</code> in <code>~/.zshrc</code>). Each row shows its command, its folder, whether it is logged in (with the email and plan Claude reports) and how many of its sessions run.</p>
+    <p>The switch on a row shows or hides the account in clb. Hidden, it has no card and is not offered for a new session (on this page, in the bot and with <code>clb new</code>); sessions of it that run already go on. Showing an account clb did not have yet adds it to clb's config.</p>
+    <p><b>Add an account</b> makes a new one: a config folder of its own (<code>~/.claude-account-7</code>), a shell command of its own (<code>claude7</code>, written into clb's own marked block at the end of <code>~/.zshrc</code>; no other line is changed, and the file as it was is kept in <code>~/.clb</code>), and a place in clb. <b>Log in</b> opens Claude's own login in a Terminal window; it continues in your browser. Open a new terminal to use the new command there.</p>
 
     <h3>Your keyboard and the screen</h3>
     <p>With <b>Keyboard to the screen</b> on (Settings, or the <b>Keys</b> switch above the screen; on by default), the keyboard works on the session like in a terminal. While you are not typing in a field, <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> <kbd>Tab</kbd> <kbd>⇧Tab</kbd> <kbd>Space</kbd> <kbd>PgUp</kbd> <kbd>PgDn</kbd> go to the session. Click the screen (it gets a coloured edge) and <kbd>Enter</kbd>, <kbd>Esc</kbd>, <kbd>⌫</kbd> and the digits go there too. Those four only work with the screen clicked, so that a stray Enter cannot answer a dialog. Switched off, the keyboard does what it does on any page, and Tab moves between the buttons.</p>
@@ -397,6 +442,7 @@
       <dt>Open in Terminal</dt><dd>Opens the session's real screen in a Terminal window, as <code>clb attach</code> does. Everything works there, including keys this page does not have. F12 in that window leaves the session running.</dd>
       <dt>Close all</dt><dd>Closes every running session, after asking.</dd>
       <dt>Check</dt><dd>Checks that tmux, claude, the accounts and the config are in place, and whether each account is still logged in. It can also add accounts you logged in to later, and stop this page.</dd>
+      <dt>All accounts</dt><dd>Every Claude account on this Mac, with a switch to show or hide each one in clb, Log in for one that is not logged in, and a form to add a new account with its own folder and shell command.</dd>
       <dt>Telegram</dt><dd>Sets up and runs the Telegram bot: its token, pairing your chat, starting, stopping and locking it.</dd>
       <dt>Stop turn</dt><dd>Stops what Claude is doing now (the Esc key). The session stays open.</dd>
       <dt>Close</dt><dd>Ends the Claude process on this Mac, after asking. The last result is kept for a week.</dd>

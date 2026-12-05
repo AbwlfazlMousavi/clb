@@ -17,6 +17,8 @@ Examples:
   clb                                  the full-screen list
   clb gui                              the page in your browser
   clb accounts                         the accounts and their usage
+  clb accounts --all                   every Claude account on this Mac, shown in clb or not
+  clb accounts add                     a new account: claude7 with its own config folder
   clb new -a claude3 -p ~/project      start a session in a folder
   clb folder add work ~/project        save that folder under the name `work`
   clb new -a claude3 -p work           start a session in the saved folder
@@ -56,6 +58,27 @@ otherwise the part before the first / is looked up among the saved names (`clb f
 
 The accounts are the ones `clb accounts` lists. You choose one every time; clb never picks one.
 Everything after `--` is passed to claude as it is.";
+
+const ACCOUNTS_HELP: &str = "\
+Examples:
+  clb accounts                         the accounts shown in clb, with their usage
+  clb accounts --check                 … and whether each one is still logged in
+  clb accounts --all                   every Claude account on this Mac: shown or hidden, its
+                                       shell command, folder and login (email and plan)
+  clb accounts add                     a new account under the next free name (claude7): its own
+                                       folder ~/.claude-account-7, the command `claude7` in your
+                                       ~/.zshrc, and a place in clb
+  clb accounts add work                … named `work`, in ~/.claude-account-work
+  clb accounts add work --dir ~/x      … in a folder of your choice
+  clb accounts login claude7           log in to it (Claude's own login, in this terminal)
+  clb accounts hide claude5            leave it out of clb: no card, not offered for new sessions
+  clb accounts show claude5            show it again (also one clb does not have yet, from --all)
+  clb accounts --rescan                add the logged-in accounts found since `clb init`
+
+A new command is written between the lines `# >>> clb accounts >>>` and `# <<< clb accounts <<<`
+at the end of ~/.zshrc (~/.bash_profile for bash); clb changes no other line, and keeps the file
+as it was in ~/.clb. Open a new terminal to use it. Hiding an account changes nothing but clb's
+config: its folder, login and running sessions stay as they are.";
 
 const FOLDER_HELP: &str = "\
 Examples:
@@ -307,14 +330,20 @@ enum Cmd {
     },
     /// Check that everything clb needs is in place
     Doctor,
-    /// The accounts and their latest usage numbers
+    /// The accounts and their usage; add one, log in, show or hide one in clb
+    #[command(after_help = ACCOUNTS_HELP, args_conflicts_with_subcommands = true)]
     Accounts {
+        #[command(subcommand)]
+        action: Option<AccountCmd>,
         /// Also ask the CLI whether each account is logged in
         #[arg(long)]
         check: bool,
         /// Look for logged-in accounts that are not in the config yet, and add them
         #[arg(long)]
         rescan: bool,
+        /// Every Claude account on this Mac, shown in clb or not, with its command, folder and login
+        #[arg(long)]
+        all: bool,
     },
     /// Start a Claude session in a folder, under an account
     #[command(after_help = NEW_HELP)]
@@ -547,6 +576,36 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum AccountCmd {
+    /// A new account: its own config folder, a shell command for it (claude7 …) and a place in clb
+    Add {
+        /// Its name, which is also its shell command (default: the next free claudeN)
+        name: Option<String>,
+        /// Its config folder (default: ~/.claude-account-N for claudeN, ~/.claude-account-<name> otherwise)
+        #[arg(long, value_name = "FOLDER")]
+        dir: Option<String>,
+        /// Do not write a shell command for it
+        #[arg(long)]
+        no_command: bool,
+    },
+    /// Log in to an account: Claude's own `claude auth login`, in this terminal
+    Login {
+        /// The account (a name from `clb accounts --all`)
+        name: String,
+    },
+    /// Show an account in clb again (also one on this Mac that clb does not have yet)
+    Show {
+        /// The account (a name from `clb accounts --all`)
+        name: String,
+    },
+    /// Leave an account out of clb: no card, not offered for new sessions (running ones go on)
+    Hide {
+        /// The account (a name from `clb accounts`)
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum FolderCmd {
     /// Save a folder under a name
     Add {
@@ -592,7 +651,12 @@ fn run(cli: Cli) -> Result<i32> {
     match cmd {
         Cmd::Hook { .. } | Cmd::Init { .. } => unreachable!(),
         Cmd::Doctor => Ok(doctor::run(&ctx)),
-        Cmd::Accounts { check, rescan } => {
+        Cmd::Accounts { action: Some(action), .. } => accounts_command(&ctx, action),
+        Cmd::Accounts { all: true, .. } => {
+            print_all_accounts(&ctx);
+            Ok(0)
+        }
+        Cmd::Accounts { check, rescan, .. } => {
             let ctx = if rescan {
                 let added = accounts::rescan(&ctx)?;
                 if added.is_empty() {
@@ -609,7 +673,7 @@ fn run(cli: Cli) -> Result<i32> {
                 ctx
             };
             let now = now_secs();
-            for a in &ctx.cfg.accounts {
+            for a in ctx.cfg.shown() {
                 let u = usage::read(Path::new(&ctx.cfg.usage_dir), &a.usage_key, now);
                 let login = if check {
                     match accounts::logged_in(&ctx.cfg, a) {
@@ -622,8 +686,12 @@ fn run(cli: Cli) -> Result<i32> {
                 };
                 println!("{:<10} {}{}", a.name, u.line(now), login);
             }
-            if ctx.cfg.accounts.is_empty() {
-                println!("no accounts in {}", ctx.paths.config().display());
+            if ctx.cfg.shown().next().is_none() {
+                println!("no accounts are shown in clb (`clb accounts --all` lists every account on this Mac)");
+            }
+            let hidden: Vec<String> = accounts::all(&ctx.cfg).into_iter().filter(|f| !f.shown()).map(|f| f.name).collect();
+            if !hidden.is_empty() {
+                println!("\nnot shown: {} (`clb accounts --all` lists every account; `clb accounts show <name>`)", hidden.join(", "));
             }
             Ok(0)
         }
@@ -1022,6 +1090,109 @@ fn init(force: bool) -> Result<i32> {
     Ok(0)
 }
 
+/// `clb accounts --all`: every Claude account on this Mac, as a table.
+fn print_all_accounts(ctx: &Ctx) {
+    let found = accounts::all(&ctx.cfg);
+    let logins = accounts::logins(&ctx.cfg, &found);
+    let running = registry::list(ctx, false);
+    let rows: Vec<[String; 5]> = found
+        .iter()
+        .zip(&logins)
+        .map(|(f, login)| {
+            let n = running.iter().filter(|v| v.alive && f.in_config && v.meta.account == f.name).count();
+            let mut login = login.line();
+            if !f.exists {
+                login = "no folder yet: never used".to_string();
+            }
+            if n > 0 {
+                login.push_str(&format!(" · {n} running"));
+            }
+            [if f.shown() { "shown" } else { "hidden" }.to_string(), f.name.clone(), f.command.clone().unwrap_or_else(|| "-".to_string()), f.folder(), login]
+        })
+        .collect();
+    let header = ["IN CLB", "NAME", "COMMAND", "FOLDER", "LOGIN"].map(str::to_string);
+    let width = |i: usize| rows.iter().chain([&header]).map(|r| r[i].chars().count()).max().unwrap_or(0);
+    let widths = [width(0), width(1), width(2), width(3)];
+    for row in [&header].into_iter().chain(rows.iter()) {
+        let mut line = String::new();
+        for (i, cell) in row.iter().enumerate() {
+            line.push_str(cell);
+            if i < 4 {
+                line.push_str(&" ".repeat(widths[i] - cell.chars().count() + 2));
+            }
+        }
+        println!("{}", line.trim_end());
+    }
+    if found.is_empty() {
+        println!("no Claude account was found on this Mac");
+    }
+    println!("\nshown = in clb's lists. `clb accounts show <name>` / `clb accounts hide <name>` change that;");
+    println!("`clb accounts add` makes a new one.");
+}
+
+fn accounts_command(ctx: &Ctx, action: AccountCmd) -> Result<i32> {
+    match action {
+        AccountCmd::Add { name, dir, no_command } => {
+            let made = accounts::create(ctx, name.as_deref(), dir.as_deref(), !no_command)?;
+            let a = &made.account;
+            let folder = short_path(Path::new(&a.config_dir));
+            println!("added {}: its own config folder {folder}{}", a.name, if made.folder_existed { " (it was there already)" } else { "" });
+            match &made.command {
+                Some((command, Some(rc))) => {
+                    println!("the command `{command}` is in {} now (open a new terminal to use it)", short_path(rc));
+                    let backup = ctx.paths.home.join(format!("{}.before-clb", rc.file_name().and_then(|n| n.to_str()).unwrap_or("rc").trim_start_matches('.')));
+                    if backup.exists() {
+                        println!("the file as it was: {}", short_path(&backup));
+                    }
+                }
+                Some((command, None)) => println!("the command `{command}` runs it already"),
+                None => println!("no shell command was written"),
+            }
+            if let Some(note) = made.feed.note(&a.name) {
+                println!("{note}");
+            }
+            println!("\nnext: log in with `clb accounts login {}`{}", a.name, made.command.as_ref().map(|(c, _)| format!(" (or run `{c}` in a new terminal)")).unwrap_or_default());
+            Ok(0)
+        }
+        AccountCmd::Login { name } => {
+            let found = accounts::find(&ctx.cfg, &name)?;
+            println!("logging in to {} ({}) with Claude's own login; your browser opens…\n", found.name, found.folder());
+            let code = accounts::login_here(&ctx.cfg, &found)?;
+            let login = accounts::login_of(&ctx.cfg, &found.config_dir);
+            println!("\n{}: {}", found.name, login.line());
+            if login.logged_in == Some(true) && !found.shown() {
+                println!("it is not shown in clb yet: `clb accounts show {}`", found.name);
+            }
+            Ok(if login.logged_in == Some(true) { 0 } else { code.max(1) })
+        }
+        AccountCmd::Show { name } => {
+            let shown = accounts::set_shown(ctx, &name, true)?;
+            println!("{} is shown in clb", shown.name);
+            if let Some(note) = shown.feed.note(&shown.name) {
+                println!("{note}");
+            }
+            Ok(if matches!(shown.feed, crate::feed::Wired::Failed(_)) { 1 } else { 0 })
+        }
+        AccountCmd::Hide { name } => {
+            let found = accounts::find(&ctx.cfg, &name)?;
+            if !found.in_config {
+                println!("{} is not in clb (it is not shown)", found.name);
+                return Ok(0);
+            }
+            accounts::set_shown(ctx, &found.name, false)?;
+            let running = registry::list(ctx, false).iter().filter(|v| v.alive && v.meta.account == found.name).count();
+            print!("{} is hidden in clb: no card, and it is not offered for new sessions", found.name);
+            match running {
+                0 => println!(),
+                1 => println!("; its running session goes on"),
+                n => println!("; its {n} running sessions go on"),
+            }
+            println!("`clb accounts show {}` shows it again", found.name);
+            Ok(0)
+        }
+    }
+}
+
 /// The age of a session's last sign of life, for lists.
 pub fn age(view: &SessionView) -> String {
     let last = (view.last_ts / 1000).max(view.meta.created_at);
@@ -1091,28 +1262,56 @@ pub fn open_in_terminal(ctx: &Ctx, id: &str) -> Result<PathBuf> {
     if !ctx.tmux().has_session(&view.meta.tmux_name()) {
         bail!("session {id} has ended");
     }
+    let file = in_terminal(ctx, "attach", id, &format!("Opens the clb session {id} in this window."), &format!("exec {} attach {id}", own_command(ctx)?))?;
+    if !crate::util::open_with_system(&file.display().to_string()) {
+        bail!("the Terminal window could not be opened; run `clb attach {id}` in a terminal instead");
+    }
+    Ok(file)
+}
+
+/// `clb accounts login <name>` in a new Terminal window (from the page or the bot): Claude's login
+/// opens the browser on this Mac and waits there.
+pub fn open_login_in_terminal(ctx: &Ctx, name: &str) -> Result<PathBuf> {
+    if !accounts::valid_name(name) && name != "claude" {
+        bail!("{name:?} is not an account's name");
+    }
+    let body = format!(
+        "{} accounts login {name}\necho\necho 'You can close this window.'",
+        own_command(ctx)?
+    );
+    let file = in_terminal(ctx, "login", name, &format!("Logs in to the Claude account {name} in this window."), &body)?;
+    if !crate::util::open_with_system(&file.display().to_string()) {
+        bail!("the Terminal window could not be opened; run `clb accounts login {name}` in a terminal instead");
+    }
+    Ok(file)
+}
+
+/// clb itself, with its home, as a shell command.
+fn own_command(ctx: &Ctx) -> Result<String> {
+    let exe = crate::util::own_path()?;
+    Ok(format!(
+        "/usr/bin/env CLB_HOME={} {}",
+        crate::util::shell_quote(&ctx.paths.home.display().to_string()),
+        crate::util::shell_quote(&exe.display().to_string()),
+    ))
+}
+
+/// Write `<kind>-<name>.command` in clb's run folder (removing earlier ones of that kind).
+fn in_terminal(ctx: &Ctx, kind: &str, name: &str, about: &str, body: &str) -> Result<PathBuf> {
     let run = ctx.paths.run_dir();
     // Files from earlier openings are not needed again.
     if let Ok(entries) = std::fs::read_dir(&run) {
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("attach-") && name.ends_with(".command") {
+            let file = entry.file_name().to_string_lossy().to_string();
+            if file.starts_with(&format!("{kind}-")) && file.ends_with(".command") {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
     }
-    let exe = crate::util::own_path()?;
-    let script = format!(
-        "#!/bin/sh\n# Opens the clb session {id} in this window. Written by clb; it can be deleted.\nexec /usr/bin/env CLB_HOME={} {} attach {id}\n",
-        crate::util::shell_quote(&ctx.paths.home.display().to_string()),
-        crate::util::shell_quote(&exe.display().to_string()),
-    );
-    let file = run.join(format!("attach-{id}.command"));
+    let script = format!("#!/bin/sh\n# {about} Written by clb; it can be deleted.\n{body}\n");
+    let file = run.join(format!("{kind}-{name}.command"));
     std::fs::write(&file, script)?;
     std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    if !crate::util::open_with_system(&file.display().to_string()) {
-        bail!("the Terminal window could not be opened; run `clb attach {id}` in a terminal instead");
-    }
     Ok(file)
 }
 
@@ -1154,7 +1353,7 @@ mod tests {
     fn examples_in_the_help_are_real_commands() {
         // Every example line that starts with `clb <word>` must name a command that exists.
         let names: Vec<String> = Cli::command().get_subcommands().map(|s| s.get_name().to_string()).collect();
-        let texts = [TOP_HELP, NEW_HELP, FOLDER_HELP, ANSWER_HELP, HINTS_HELP, CHOOSE_HELP, RM_HELP, MODE_HELP, MODEL_HELP, RENAME_HELP, RESUME_HELP, LS_HELP, ATTACH_HELP, SEND_HELP, KEY_HELP, SCREEN_HELP, CLOSE_HELP, GUI_HELP, SERVE_HELP];
+        let texts = [TOP_HELP, NEW_HELP, ACCOUNTS_HELP, FOLDER_HELP, ANSWER_HELP, HINTS_HELP, CHOOSE_HELP, RM_HELP, MODE_HELP, MODEL_HELP, RENAME_HELP, RESUME_HELP, LS_HELP, ATTACH_HELP, SEND_HELP, KEY_HELP, SCREEN_HELP, CLOSE_HELP, GUI_HELP, SERVE_HELP];
         let mut seen = 0;
         for text in texts {
             for line in text.lines() {

@@ -68,23 +68,39 @@ pub fn report(ctx: &Ctx) -> Report {
         format!("claude was not found at {} (set claude_bin in the config)", ctx.cfg.claude_bin),
     );
 
+    let hidden = ctx.cfg.accounts.iter().filter(|a| a.hidden).count();
     check(
-        !ctx.cfg.accounts.is_empty(),
-        format!("{} accounts in the config", ctx.cfg.accounts.len()),
-        "no accounts in the config (run `clb init --force`)".to_string(),
+        ctx.cfg.shown().next().is_some(),
+        format!(
+            "{} accounts shown in clb{}",
+            ctx.cfg.shown().count(),
+            if hidden > 0 { format!(" ({hidden} hidden: `clb accounts --all`)") } else { String::new() }
+        ),
+        "no account is shown in clb (`clb accounts --all` lists them; `clb accounts show <name>`)".to_string(),
     );
     let now = now_secs();
     let usage_dir = Path::new(&ctx.cfg.usage_dir);
     let mut logins = Vec::new();
-    for account in &ctx.cfg.accounts {
+    for account in ctx.cfg.shown() {
         let logged_in = accounts::logged_in(&ctx.cfg, account);
         logins.push((account.name.clone(), logged_in));
         let numbers = usage::read(usage_dir, &account.usage_key, now).line(now);
         check(
             logged_in != Some(false),
             format!("account {}: {} · {numbers}", account.name, if logged_in == Some(true) { "logged in" } else { "login not checked" }),
-            format!("account {} is not logged in (log in with the normal claude command for that account)", account.name),
+            format!("account {} is not logged in (`clb accounts login {}`, or hide it: `clb accounts hide {}`)", account.name, account.name, account.name),
         );
+        // The usage feed writes an account's numbers only while its status line runs through it.
+        if crate::feed::wired(&ctx.cfg, &account.config_dir) == Some(false) {
+            check(
+                false,
+                String::new(),
+                format!(
+                    "account {}: its status line does not go through the usage feed (~/.claude-usage/feed), so clb has no usage for it; `clb accounts show {}` puts it through",
+                    account.name, account.name
+                ),
+            );
+        }
     }
     check(
         usage_dir.is_dir(),

@@ -195,6 +195,9 @@ pub fn resolve_dir(ctx: &Ctx, typed: &str) -> Result<(PathBuf, Option<String>)> 
 
 pub fn launch(ctx: &Ctx, req: NewSession) -> Result<SessionMeta> {
     let account = ctx.account(req.account)?.clone();
+    if account.hidden {
+        bail!("the account {} is hidden in clb; show it first (`clb accounts show {}`, or its switch under All accounts on the page or in the bot)", account.name, account.name);
+    }
     check_flags(req.claude_args, !req.allow_risky)?;
     let (cwd, saved_name) = resolve_dir(ctx, req.path)?;
     if !Path::new(&ctx.cfg.claude_bin).exists() {

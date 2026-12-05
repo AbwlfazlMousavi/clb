@@ -13,11 +13,15 @@ presses the keys you choose, and closes it when you say so.
 - You pick the account. The accounts are always listed in the order of the config file. clb never
   sorts them by usage, never suggests one and never moves work from one account to another.
 - clb never reads, stores or sends a login. It runs `claude` the same way your shell does
-  (`CLAUDE_CONFIG_DIR=<folder> claude`) and never calls Anthropic itself.
+  (`CLAUDE_CONFIG_DIR=<folder> claude`) and never calls Anthropic itself. To tell the accounts
+  apart, the list of all accounts shows the email and plan that `claude auth status` prints for
+  each one; clb keeps neither. Logging in is Claude's own `claude auth login`.
 - The usage numbers are the ones Claude itself reports to a status line, written to files by a
   small status-line script of your own (see "Usage numbers" below). clb only reads those files.
 - Your account settings, hooks and status line are not changed. A session gets a few extra hooks
   through `--settings`; they only report what happens and cannot decide anything.
+- Your shell's startup file is changed only when you add an account (`clb accounts add`), and only
+  between clb's own two marker lines at its end (see "Accounts" below).
 
 Each account clb launches has to be your own account. clb does not change that rule of Anthropic's
 terms; it only launches the logins that already exist on this Mac.
@@ -61,11 +65,25 @@ account's `usage_key` (`claude` for `~/.claude`, `claude-account-3` for `~/.clau
 
 Without those files clb works the same; the usage rings are just empty.
 
+With the usage feed (`~/.claude-usage/feed`, a status-line wrapper that writes these files, with
+`usage_dir = "~/.claude-usage/sessions"`), an account has numbers only while its status line runs
+through the feed, and the feed's installer wraps the accounts that are there when it runs. So when
+clb takes in an account later (`clb accounts add`, `clb accounts show`, `clb accounts --rescan`, and
+the same on the page and in the bot) it wraps that account's status line the way the installer
+does: its own status line inside the feed (the default account's when it has none), a
+`settings.json.claude-usage.bak` copy, and a line in the feed's `install.json`, so the feed's own
+uninstall puts it back. `clb doctor` names a shown account whose status line does not go through
+the feed; `clb accounts show <name>` puts it through.
+
 ## On the Mac
 
 ```sh
 clb                                   # the full-screen list
 clb accounts                          # accounts and their latest usage numbers
+clb accounts --all                    # every Claude account on this Mac: shown or hidden, command, folder, login
+clb accounts add                      # a new account: claude7, ~/.claude-account-7, the command `claude7`
+clb accounts login claude7            # log in to it (Claude's own login, in this terminal)
+clb accounts hide claude5             # leave it out of clb; `clb accounts show claude5` brings it back
 clb accounts --rescan                 # add accounts you logged in to since `clb init`
 clb new -a claude3 -p ~/some/project  # start a session in any folder (add --attach to open it at once)
 clb new -a claude -p . -- --model opus --permission-mode plan   # flags after -- go to claude
@@ -101,6 +119,40 @@ clb new -a claude3 -p work --pick     # choose from Claude's list of earlier con
 ```
 
 `<id>` can be the id, the start of it, or the session's name.
+
+### Accounts: all of them, new ones, and which ones clb shows
+
+Each Claude account is a config folder of its own (`~/.claude` for the default one,
+`~/.claude-account-N` for the others), with its own login. A shell command such as
+`claude3() { CLAUDE_CONFIG_DIR="$HOME/.claude-account-3" claude "$@"; }` runs Claude under it.
+
+- **All of them.** `clb accounts --all` lists every Claude account on this Mac: the ones in clb's
+  config, the config folders in your home folder, and the folders your own shell commands run
+  Claude with (read from `~/.zshrc`, `~/.zprofile`, `~/.zshenv`, `~/.bashrc`, `~/.bash_profile`,
+  `~/.profile`). Each row says whether clb shows it, its command, its folder, and whether it is
+  logged in, as whom and on which plan (what `claude auth status` prints), with how many of its
+  sessions run.
+- **A new one.** `clb accounts add [name]` makes a new account under the next free `claudeN` (or the
+  name you give): its own folder (`~/.claude-account-7`, or `--dir <folder>`), its own shell
+  command (`claude7`), and a place in clb. Then `clb accounts login claude7` runs Claude's own
+  login for it (the browser opens), or run `claude7` in a new terminal. The command is written at
+  the end of `~/.zshrc` (`~/.bash_profile` for bash), between `# >>> clb accounts >>>` and
+  `# <<< clb accounts <<<`; clb changes no other line, keeps the file as it was in
+  `~/.clb/zshrc.before-clb`, and changes a startup file that is a link where it really is.
+  `--no-command` writes no command. A name or folder that is taken already is refused: the
+  name of another account, a function or alias in a startup file, or a program on the PATH.
+- **Show or hide.** `clb accounts hide <name>` leaves an account out of clb: it has no card, it is
+  not offered for a new session (on the page, in the bot, in the full-screen list) and `clb new`
+  refuses it. Its sessions that run already go on and stay listed. That is `hidden = true` in its
+  `[[accounts]]` block of the config; nothing else changes, and its folder and login are not
+  touched. `clb accounts show <name>` shows it again, and adds an account clb did not have yet
+  (one of `--all`) to the config.
+
+On the page, **All accounts** next to the account cards is the same list, with a switch on each row
+to show or hide that account, **Log in** for one that is not logged in (Claude's login opens in a
+Terminal window), and a form to add a new account. In the bot, **Accounts → All accounts** lists
+them with a button each that shows or hides it, and **New account** adds one. A change made in
+any of the three reaches the others by itself.
 
 ### Dialogs, own answers, and Claude's hints
 
@@ -174,6 +226,17 @@ there while a session of it is. `clb ws` lists them; `clb ls -w <name>` shows on
   empty input box. No hook reports it, so clb reads it off the screen: `clb suggest <id>`. The
   page shows it above the text box (a click puts it there, to change or send); the bot sends it
   with a button to send it and one to copy it.
+- **Files, pictures and long pastes on the page**, as in Claude's own input box. Drop files or
+  pictures anywhere on the page, paste a picture (a screenshot, say), or press **Attach**: a
+  picture goes into the message as `[Image #1]`, any other file as `[File #2 name]`. A paste with
+  three or more line breaks, or longer than 800 characters, is folded into `[Pasted text #3 +30
+  lines]`; pasting the same text again (or **Expand** under the box) puts the whole text in the
+  box. Under the box each block is listed, with × to take it out. A browser never gives a page a
+  file's path, so the page sends the file to the Mac when it is put in (at most 32 MB); clb keeps
+  it in `~/.clb/files` for 30 days. When the message is sent, each picture's path is pasted into
+  Claude on its own, the way a picture dropped into its terminal arrives, so Claude attaches it
+  (it shows `[Image #N]`); any other file is named by its path, which Claude can read (it may ask
+  to, as for any file outside the project).
 - **Tables.** Claude writes a table in an answer as Markdown. The page's **Last result** draws it
   as a table. The bot sends such a result as a Telegram *rich message* (`sendRichMessage`, Bot API
   10.1 and later), in which Telegram draws the table; where that is refused, the table is drawn
@@ -296,12 +359,14 @@ without its place there):
 | `clb doctor`, `clb accounts --check` | **Check**: the same checks, and "not logged in" on an account's card |
 | `clb init`, `clb accounts --rescan` | **Check → Look for new accounts** (adds accounts you logged in to later; changes nothing else) |
 | `clb accounts`, `clb ls`, `clb ls --all`, `clb ls --others` | the account cards (usage as two rings), the session list, **Ended**, **Not started by clb** |
+| `clb accounts --all`, `clb accounts show` / `hide` | **All accounts**: every account on this Mac, with a switch on each to show or hide it |
+| `clb accounts add`, `clb accounts login` | **All accounts → Add an account**, and **Log in** on a row (Claude's login in a Terminal window) |
 | `clb ws`, `clb ls -w` | the workspace switch above the session list |
 | `clb hw` | the two machines in the top line: three bars each for CPU, memory and GPU |
 | `clb usage` | **⟳** on an account's card; the Fable limit then shows as a third ring |
 | `clb new` with `--name`, flags after `--`, `--attach` | **New session**, with "Also open it in a Terminal window" |
 | `clb attach` | **Open in Terminal**: the real screen in a Terminal window |
-| `clb send`, `clb send --force`, `clb send --now` | the text box, **Send anyway**, **Send now** while the session is busy (also Ctrl+Enter / ⌘+Enter) |
+| `clb send`, `clb send --force`, `clb send --now` | the text box, **Send anyway**, **Send now** while the session is busy (also Ctrl+Enter / ⌘+Enter); files and pictures dropped, pasted or attached into it |
 | `clb suggest` | "Claude suggests: …" above the text box; a click puts it into the box |
 | `clb key` | the keys under the screen, **More keys** for 5–9, 0, PgUp, PgDn, or click the screen and use the keyboard |
 | `clb choose` | the open dialog's own choices as buttons under the screen, in Claude's words (also for choices without numbers) |
@@ -390,6 +455,11 @@ Using the bot. Nothing has to be typed as a command; everything has a button:
   it. Below it: Sessions, New session, Closed sessions, Accounts, Guide and Lock.
 - **New session**: pick the account (its usage numbers are on the button), pick a saved or recent
   folder or type a path, then Start.
+- **Accounts** shows each account's usage. **All accounts** lists every Claude account on the Mac
+  (✅ shown in clb, ⬜ hidden) with its command, folder and login; tapping one shows or hides it.
+  **New account** adds one under the next free name or one you send, with its own folder and
+  shell command; **Log in** opens Claude's login in a Terminal window on the Mac (the login goes on
+  in the browser there).
 - **Talking to Claude**: open a session (tap its id) and write. Opening a session is choosing to
   work in it: your messages are typed into it for the next 30 minutes of use. With only one session
   open you do not have to open it first. Replying to one of a session's messages always types into
@@ -471,6 +541,9 @@ you to confirm).
 | `~/.clb/folders.json` | The folders saved under a name. |
 | `~/.clb/limits.json` | What was last read from Claude's `/usage` screen, per account. |
 | `~/.clb/snippets.json` | The saved snippets (mode 0600). |
+| `~/.clb/files/` | Files and pictures put into a message on the page (mode 0700, each file 0600); each is removed after 30 days. |
+| `~/.clb/zshrc.before-clb` | Your `~/.zshrc` as it was before `clb accounts add` last wrote a command into it. |
+| `~/.zshrc`, between `# >>> clb accounts >>>` and `# <<< clb accounts <<<` | The shell commands of the accounts `clb accounts add` made. |
 
 A session is denied read and edit access to `~/.clb` (where the bot token is).
 

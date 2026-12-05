@@ -51,6 +51,12 @@ struct App {
     choice: Option<usize>,
     /// Whether the list also shows the sessions that have ended (to read or resume them).
     show_ended: bool,
+    /// When the config file was last read: an account shown or hidden elsewhere is seen here too.
+    config_seen: Option<std::time::SystemTime>,
+}
+
+fn config_time(ctx: &Ctx) -> Option<std::time::SystemTime> {
+    std::fs::metadata(ctx.paths.config()).and_then(|m| m.modified()).ok()
 }
 
 fn bar(pct: f64) -> String {
@@ -166,6 +172,7 @@ impl App {
             choices: Vec::new(),
             choice: None,
             show_ended: false,
+            config_seen: None,
         }
     }
 
@@ -191,6 +198,13 @@ impl App {
     }
 
     fn refresh(&mut self) {
+        let seen = config_time(&self.ctx);
+        if seen != self.config_seen {
+            self.config_seen = seen;
+            if let Ok(cfg) = crate::config::Config::load(&self.ctx.paths) {
+                self.ctx.cfg = cfg;
+            }
+        }
         self.cache.refresh(&self.ctx);
         let keep = self.current().map(|v| v.meta.id.clone());
         self.views = self.cache.views(&self.ctx, self.show_ended);
@@ -204,8 +218,7 @@ impl App {
         self.usages = self
             .ctx
             .cfg
-            .accounts
-            .iter()
+            .shown()
             .map(|a| (a.name.clone(), usage::read(Path::new(&self.ctx.cfg.usage_dir), &a.usage_key, now)))
             .collect();
         self.preview = match self.current() {

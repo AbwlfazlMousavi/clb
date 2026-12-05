@@ -9,7 +9,15 @@ use crate::util::{now_ms, sleep_ms, truncate};
 use anyhow::{bail, Result};
 use serde_json::json;
 use std::os::unix::io::AsRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// One piece of a message. An image's path is pasted on its own, the way a picture dropped into
+/// Claude's terminal arrives: the CLI then attaches the picture and shows `[Image #N]` for it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Part {
+    Text(String),
+    Image(PathBuf),
+}
 
 /// Text was not typed because a dialog is (or may be) open in the session. A dialog is answered
 /// with keys; typed text followed by Enter could pick an answer by accident.
@@ -37,14 +45,62 @@ pub struct Sent {
 /// zero-width spaces (Telegram adds them around Persian text). The zero-width joiners that Persian
 /// spelling needs are kept.
 pub fn sanitize(text: &str) -> String {
+    strip(text).trim_matches('\n').to_string()
+}
+
+fn strip(text: &str) -> String {
     text.replace("\r\n", "\n")
         .replace('\r', "\n")
         .chars()
         .filter(|c| !matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
-        .collect::<String>()
-        .trim_matches('\n')
-        .to_string()
+        .collect()
+}
+
+/// The parts of a message, cleaned like `sanitize`: the text between two images keeps its line
+/// breaks, the message as a whole has none at its start or end, and no part is empty.
+pub fn clean_parts(parts: &[Part]) -> Vec<Part> {
+    let mut out: Vec<Part> = Vec::new();
+    for part in parts {
+        match part {
+            Part::Text(text) => {
+                let text = strip(text);
+                if text.is_empty() {
+                    continue;
+                }
+                if let Some(Part::Text(last)) = out.last_mut() {
+                    last.push_str(&text);
+                } else {
+                    out.push(Part::Text(text));
+                }
+            }
+            Part::Image(path) => out.push(Part::Image(path.clone())),
+        }
+    }
+    if let Some(Part::Text(first)) = out.first_mut() {
+        *first = first.trim_start_matches('\n').to_string();
+    }
+    if let Some(Part::Text(last)) = out.last_mut() {
+        *last = last.trim_end_matches('\n').to_string();
+    }
+    out.retain(|p| !matches!(p, Part::Text(t) if t.is_empty()));
+    out
+}
+
+/// The message as one text: an image as its path.
+pub fn flat(parts: &[Part]) -> String {
+    parts
+        .iter()
+        .map(|p| match p {
+            Part::Text(t) => t.clone(),
+            Part::Image(path) => path.display().to_string(),
+        })
+        .collect()
+}
+
+/// An image's path the way the terminal pastes a dropped file: a space is escaped.
+fn dropped_path(path: &Path) -> String {
+    path.display().to_string().replace(' ', "\\ ")
 }
 
 /// One writer at a time per session, so two requests cannot interleave their keys.
@@ -66,25 +122,38 @@ impl Drop for InputLock {
 /// Type `text` into the session and press Enter, as if it was typed at the keyboard.
 /// `force` skips the dialog check (for when the user has looked at the screen and wants it anyway).
 pub fn send_text(ctx: &Ctx, id: &str, text: &str, origin: &str, force: bool) -> Result<Sent> {
-    send(ctx, id, text, origin, force, false)
+    send(ctx, id, &[Part::Text(text.to_string())], origin, force, false)
+}
+
+/// A message with images in it (`Part::Image`), with Enter or, with `now`, Claude's "send now" keys.
+pub fn send_parts(ctx: &Ctx, id: &str, parts: &[Part], origin: &str, force: bool, now: bool) -> Result<Sent> {
+    send(ctx, id, parts, origin, force, now)
 }
 
 /// The same, but sent with Claude's "send now" keys (Ctrl+X Ctrl+S) instead of Enter: while Claude
 /// is working the text is not queued behind the running step. Claude takes it, and anything that
 /// was queued before, right away. When nothing is running it is the same as Enter.
 pub fn send_text_now(ctx: &Ctx, id: &str, text: &str, origin: &str, force: bool) -> Result<Sent> {
-    send(ctx, id, text, origin, force, true)
+    send(ctx, id, &[Part::Text(text.to_string())], origin, force, true)
 }
 
-fn send(ctx: &Ctx, id: &str, text: &str, origin: &str, force: bool, now: bool) -> Result<Sent> {
+fn send(ctx: &Ctx, id: &str, parts: &[Part], origin: &str, force: bool, now: bool) -> Result<Sent> {
     let dir = ctx.paths.session_dir(id);
     let view = registry::get(ctx, id)?;
     if !view.alive {
         bail!("session {id} is not running");
     }
-    let text = sanitize(text);
+    let parts = clean_parts(parts);
+    let text = flat(&parts);
     if text.is_empty() {
         bail!("there is nothing to send");
+    }
+    for part in &parts {
+        if let Part::Image(path) = part {
+            if !path.is_file() {
+                bail!("the picture {} is not there any more", path.display());
+            }
+        }
     }
     let _lock = InputLock::take(&dir)?;
     // Read the state again now that no other writer is in the way.
@@ -109,19 +178,35 @@ fn send(ctx: &Ctx, id: &str, text: &str, origin: &str, force: bool, now: bool) -
 
     // A leading `/` or `!` is pressed as a key, so the CLI switches to command or shell mode the
     // same way it does at the keyboard; the rest is pasted.
-    let command = text.starts_with('/') || text.starts_with('!');
-    let rest = if command {
-        tmux.send_literal(&name, &text[..1])?;
-        sleep_ms(80);
-        &text[1..]
-    } else {
-        text.as_str()
-    };
-    if !rest.is_empty() {
-        tmux.paste(&name, rest)?;
+    let command = matches!(parts.first(), Some(Part::Text(t)) if t.starts_with('/') || t.starts_with('!'));
+    let mut images = 0;
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            // Each paste on its own, so that the CLI sees an image's path as a paste of its own.
+            sleep_ms(250);
+        }
+        match part {
+            Part::Text(t) => {
+                let rest = if i == 0 && command {
+                    tmux.send_literal(&name, &t[..1])?;
+                    sleep_ms(80);
+                    &t[1..]
+                } else {
+                    t.as_str()
+                };
+                if !rest.is_empty() {
+                    tmux.paste(&name, rest)?;
+                }
+            }
+            Part::Image(path) => {
+                tmux.paste(&name, &dropped_path(path))?;
+                images += 1;
+            }
+        }
     }
-    // Give the CLI time to take the paste in before Enter; more for a long text.
-    sleep_ms(250 + (text.len() as u64 / 40).min(1250));
+    // Give the CLI time to take the paste in before Enter; more for a long text, and for each
+    // picture, which it reads before it shows `[Image #N]`.
+    sleep_ms(250 + (text.len() as u64 / 40).min(1250) + images * 600);
 
     // A prompt that opened in the meantime must not receive our Enter.
     if !force {
@@ -310,5 +395,17 @@ mod tests {
         assert_eq!(sanitize("x\u{1b}[31my\u{7}"), "x[31my", "escape and bell cannot be sent as text");
         assert_eq!(sanitize("\n\n"), "");
         assert_eq!(sanitize("  keep spaces  "), "  keep spaces  ");
+    }
+
+    #[test]
+    fn a_message_with_pictures_in_it() {
+        let image = |p: &str| Part::Image(PathBuf::from(p));
+        let text = |t: &str| Part::Text(t.to_string());
+        // Line breaks between the parts stay; the message has none at its ends; empty parts go.
+        let parts = clean_parts(&[text("\n\nlook at "), image("/f/a.png"), text(""), text("\nand\r\n"), text("\u{200B}"), image("/f/b.png"), text(" ok\n\n")]);
+        assert_eq!(parts, [text("look at "), image("/f/a.png"), text("\nand\n"), image("/f/b.png"), text(" ok")]);
+        assert_eq!(flat(&parts), "look at /f/a.png\nand\n/f/b.png ok");
+        assert_eq!(clean_parts(&[text("\n"), text("")]), []);
+        assert_eq!(dropped_path(Path::new("/a b/c.png")), "/a\\ b/c.png");
     }
 }
