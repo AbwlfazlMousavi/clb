@@ -157,6 +157,7 @@ mod tests {
                 argv: vec![],
                 created_at: 0,
                 origin: "local".into(),
+                headless: false,
             },
             status,
             alive: true,

@@ -116,6 +116,9 @@ pub fn fetch(ctx: &Ctx, id: &str, token: &str, origin: &str, more: bool) -> Resu
     if !view.alive {
         bail!("session {id} is not running");
     }
+    if view.meta.headless {
+        bail!("session {id} runs headless: it has no input box to suggest /commands or @files in");
+    }
     if view.status.blocks_text() {
         return Err(input::DialogOpen("a dialog is open in the session, so nothing can be typed to ask for hints".into()).into());
     }

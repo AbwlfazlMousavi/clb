@@ -19,6 +19,10 @@ pub struct Account {
     /// sessions that are already running keep running and stay listed. (`clb accounts hide`)
     #[serde(default)]
     pub hidden: bool,
+    /// Its sessions run headless (`claude -p`): for an account whose plan pays for nothing else,
+    /// such as an API credit that covers the Agent SDK and `claude -p` only. (`clb accounts headless`)
+    #[serde(default)]
+    pub headless: bool,
 }
 
 /// The lines of one `[[accounts]]` block in the config file.
@@ -31,6 +35,9 @@ fn account_block(a: &Account) -> String {
     );
     if a.hidden {
         block.push_str("hidden = true\n");
+    }
+    if a.headless {
+        block.push_str("headless = true\n");
     }
     block
 }
@@ -268,6 +275,17 @@ impl Config {
     /// Show or hide one account of the config file: `hidden = true` in its block, or no such line.
     /// Everything else in the file (comments, order, the other accounts) stays as it is.
     pub fn set_hidden(paths: &Paths, name: &str, hidden: bool) -> Result<()> {
+        Self::set_switch(paths, name, "hidden", hidden, |a| a.hidden)
+    }
+
+    /// Make an account's sessions headless (`headless = true`), or interactive again.
+    pub fn set_headless(paths: &Paths, name: &str, headless: bool) -> Result<()> {
+        Self::set_switch(paths, name, "headless", headless, |a| a.headless)
+    }
+
+    /// Set or take away a `<key> = true` line in one account's block of the config file, and
+    /// change nothing else in the file.
+    fn set_switch(paths: &Paths, name: &str, key: &str, on: bool, read: fn(&Account) -> bool) -> Result<()> {
         let path = paths.config();
         let text = std::fs::read_to_string(&path)?;
         let lines: Vec<&str> = text.lines().collect();
@@ -282,19 +300,19 @@ impl Config {
             bail!("no account named {name:?} in {}", path.display());
         };
         let end = end_of(start);
-        // The block without its `hidden` line, and `hidden = true` after its last key when hiding
-        // (so a blank line or a comment that follows the block stays after it).
-        let mut block: Vec<String> = lines[start..end].iter().filter(|l| key_of(l.trim()) != Some("hidden")).map(|l| l.to_string()).collect();
-        if hidden {
+        // The block without that key's line, and `<key> = true` after its last key when switching
+        // it on (so a blank line or a comment that follows the block stays after it).
+        let mut block: Vec<String> = lines[start..end].iter().filter(|l| key_of(l.trim()) != Some(key)).map(|l| l.to_string()).collect();
+        if on {
             let last_key = block.iter().rposition(|l| key_of(l.trim()).is_some()).unwrap_or(0);
-            block.insert(last_key + 1, "hidden = true".to_string());
+            block.insert(last_key + 1, format!("{key} = true"));
         }
         let mut out: Vec<String> = lines[..start].iter().map(|l| l.to_string()).collect();
         out.extend(block);
         out.extend(lines[end..].iter().map(|l| l.to_string()));
         let text = out.join("\n") + "\n";
         let cfg = toml::from_str::<Config>(&text).context("the new config would not be valid")?;
-        if cfg.accounts.iter().find(|a| a.name == name).map(|a| a.hidden) != Some(hidden) {
+        if cfg.accounts.iter().find(|a| a.name == name).map(read) != Some(on) {
             bail!("the account {name:?} could not be changed in {}", path.display());
         }
         write_private(&path, &text)
@@ -455,7 +473,7 @@ mod tests {
         assert!(Config::is_private(&paths));
         assert!(Config::set_hidden(&paths, "nobody", true).is_err());
         // A hidden account written by add_accounts keeps its line.
-        let extra = Account { name: "claude7".into(), config_dir: "/x/.claude-account-7".into(), usage_key: "claude-account-7".into(), hidden: true };
+        let extra = Account { name: "claude7".into(), config_dir: "/x/.claude-account-7".into(), usage_key: "claude-account-7".into(), hidden: true, headless: false };
         Config::add_accounts(&paths, &[extra]).unwrap();
         assert!(Config::load(&paths).unwrap().accounts[2].hidden);
     }

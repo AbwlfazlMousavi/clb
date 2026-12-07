@@ -165,6 +165,9 @@ fn send(ctx: &Ctx, id: &str, parts: &[Part], origin: &str, force: bool, now: boo
         };
         return Err(DialogOpen(why).into());
     }
+    if view.meta.headless {
+        return send_headless(ctx, &dir, &view, &parts, &text, origin, now);
+    }
 
     let tmux = ctx.tmux();
     let name = view.meta.tmux_name();
@@ -237,14 +240,52 @@ fn send(ctx: &Ctx, id: &str, parts: &[Part], origin: &str, force: bool, now: boo
 
 /// Wait a few seconds for the CLI to report the prompt as submitted.
 fn wait_for_submit(dir: &Path, offset: u64, started: u64) -> bool {
-    while now_ms().saturating_sub(started) < 4000 {
+    wait_for(dir, offset, started, 4000, |e| e.is_hook("UserPromptSubmit") || (e.src == crate::headless::SRC && e.event == "Prompt"))
+}
+
+/// Wait up to `ms` (counted from `started`) for an event written after `offset`.
+pub fn wait_for(dir: &Path, offset: u64, started: u64, ms: u64, wanted: impl Fn(&journal::Event) -> bool) -> bool {
+    loop {
         let (events, _) = journal::read_from(dir, offset);
-        if events.iter().any(|e| e.is_hook("UserPromptSubmit")) {
+        if events.iter().any(&wanted) {
             return true;
         }
-        sleep_ms(120);
+        if now_ms().saturating_sub(started) >= ms {
+            return false;
+        }
+        sleep_ms(100);
     }
-    false
+}
+
+/// A message for a headless session: handed to its runner, which gives it to Claude. While Claude
+/// is working it waits, and Claude takes it when it can; `now` changes nothing there.
+fn send_headless(ctx: &Ctx, dir: &Path, view: &crate::state::SessionView, parts: &[Part], text: &str, origin: &str, now: bool) -> Result<Sent> {
+    if text.starts_with('!') {
+        bail!("a `!` shell line only works in an interactive session; ask Claude to run the command instead");
+    }
+    let before = journal::len(dir);
+    let started = now_ms();
+    crate::headless::post(dir, json!({"prompt": crate::headless::parts_json(parts)}))?;
+    journal::append(
+        dir,
+        "clb",
+        "Send",
+        json!({"origin": origin, "chars": text.chars().count(), "text": truncate(&crate::snippets::redact(&ctx.paths.home, text), 2000), "now": now}),
+    )?;
+    let command = text.starts_with('/');
+    let queued = view.status == Status::Busy || view.status.is_waiting();
+    let confirmed = (!queued && !command).then(|| wait_for_submit(dir, before, started));
+    Ok(Sent { queued, command, confirmed })
+}
+
+/// Hand a request to a headless session's runner and wait for what it reports back.
+fn ask_runner(dir: &Path, request: serde_json::Value, reported: &str) -> bool {
+    let before = journal::len(dir);
+    let started = now_ms();
+    if crate::headless::post(dir, request).is_err() {
+        return false;
+    }
+    wait_for(dir, before, started, 3000, |e| e.src == crate::headless::SRC && e.event == reported)
 }
 
 /// Give a question an answer of one's own. The CLI adds a "Type something." choice to its
@@ -258,6 +299,9 @@ pub fn answer(ctx: &Ctx, id: &str, text: &str, origin: &str) -> Result<()> {
     }
     if !view.status.is_waiting() {
         bail!("no question is open in session {id}");
+    }
+    if view.meta.headless {
+        return Err(DialogOpen("a headless session only asks permission, and that is answered with a choice (clb choose / clb key)".into()).into());
     }
     let text = sanitize(text);
     if text.trim().is_empty() {
@@ -317,6 +361,16 @@ pub fn choose(ctx: &Ctx, id: &str, number: usize, made_for: Option<u16>, origin:
     if made_for.map_or(false, |hash| hash != crate::dialog::label_hash(&choice.label)) {
         bail!("the dialog changed since that button was shown, so nothing was picked; look at the screen again");
     }
+    if view.meta.headless {
+        if !view.status.is_waiting() {
+            bail!("no dialog is open in session {id}");
+        }
+        if !ask_runner(&dir, json!({"choose": number}), "Answered") {
+            bail!("the session did not take the answer; look at the screen");
+        }
+        journal::append(&dir, "clb", "Choose", json!({"origin": origin, "number": number, "label": truncate(&choice.label, 200)}))?;
+        return Ok(choice.label);
+    }
     if choice.key != 0 {
         tmux.send_keys(&name, &[choice.key.to_string().as_str()])?;
     } else {
@@ -355,6 +409,9 @@ pub fn send_key(ctx: &Ctx, id: &str, key: Key, origin: &str) -> Result<()> {
     if !view.alive {
         bail!("session {id} is not running");
     }
+    if view.meta.headless {
+        return key_headless(ctx, id, &view, key, origin);
+    }
     let _lock = InputLock::take(&dir)?;
     let presses = key.presses();
     ctx.tmux().send_keys(&view.meta.tmux_name(), &presses.iter().map(String::as_str).collect::<Vec<_>>())?;
@@ -373,9 +430,33 @@ pub fn cancel(ctx: &Ctx, id: &str, origin: &str) -> Result<bool> {
         return Ok(false);
     }
     let _lock = InputLock::take(&dir)?;
-    ctx.tmux().send_keys(&view.meta.tmux_name(), &["Escape"])?;
+    if view.meta.headless {
+        crate::headless::post(&dir, json!({"interrupt": true}))?;
+    } else {
+        ctx.tmux().send_keys(&view.meta.tmux_name(), &["Escape"])?;
+    }
     journal::append(&dir, "clb", "Cancel", json!({"origin": origin}))?;
     Ok(true)
+}
+
+/// A key for a headless session, which has no screen to press it on: a digit picks that choice of
+/// the open permission prompt, Enter the first one, Esc refuses it (or stops the running turn).
+fn key_headless(ctx: &Ctx, id: &str, view: &crate::state::SessionView, key: Key, origin: &str) -> Result<()> {
+    let waiting = view.status.is_waiting();
+    match key {
+        Key::Digit(n) if waiting && n > 0 => choose(ctx, id, n as usize, None, origin).map(|_| ()),
+        Key::Enter if waiting => choose(ctx, id, 1, None, origin).map(|_| ()),
+        Key::Escape if waiting => {
+            let last = crate::dialog::read(&crate::screen::peek(ctx, &view.meta.tmux_name())?).choices.len().max(1);
+            choose(ctx, id, last, None, origin).map(|_| ())
+        }
+        Key::Escape => cancel(ctx, id, origin).map(|_| ()),
+        Key::Digit(_) | Key::Enter => bail!("no dialog is open in session {id}"),
+        other => bail!(
+            "{} does nothing in a headless session: it has no screen to press keys on (use clb send, clb choose, clb cancel, clb mode)",
+            other.code()
+        ),
+    }
 }
 
 #[cfg(test)]

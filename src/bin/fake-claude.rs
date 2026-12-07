@@ -30,6 +30,8 @@
 //!   CLI (a picture dropped into its terminal arrives that way).
 //!
 //! `FAKE_CLAUDE_TRUST=1` shows a trust question first; no hook runs until it is answered.
+//!
+//! With `-p` it is headless Claude instead, in its streaming mode: see `print`.
 
 use serde_json::{json, Value};
 use std::io::Write;
@@ -129,33 +131,8 @@ impl Fake {
         let _ = self.log.flush();
     }
 
-    fn hook(&self, event: &str, tool: Option<&str>, mut payload: Value) {
-        payload["session_id"] = json!(self.session);
-        payload["hook_event_name"] = json!(event);
-        payload["cwd"] = json!(std::env::current_dir().unwrap_or_default().display().to_string());
-        let Some(groups) = self.settings.pointer(&format!("/hooks/{event}")).and_then(Value::as_array) else { return };
-        for group in groups {
-            if let Some(matcher) = group.get("matcher").and_then(Value::as_str) {
-                if tool != Some(matcher) {
-                    continue;
-                }
-            }
-            for h in group.get("hooks").and_then(Value::as_array).into_iter().flatten() {
-                let Some(command) = h.get("command").and_then(Value::as_str) else { continue };
-                let child = Command::new("/bin/sh")
-                    .args(["-c", command])
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
-                if let Ok(mut child) = child {
-                    if let Some(mut stdin) = child.stdin.take() {
-                        let _ = stdin.write_all(payload.to_string().as_bytes());
-                    }
-                    let _ = child.wait();
-                }
-            }
-        }
+    fn hook(&self, event: &str, tool: Option<&str>, payload: Value) {
+        run_hook(&self.settings, &self.session, event, tool, payload);
     }
 
     /// A paste that is only the path of a picture (spaces escaped, as a terminal pastes a dropped
@@ -744,6 +721,262 @@ impl Fake {
     }
 }
 
+/// Run the hook commands of `--settings` for an event, with a payload shaped like the CLI's.
+fn run_hook(settings: &Value, session: &str, event: &str, tool: Option<&str>, mut payload: Value) {
+    payload["session_id"] = json!(session);
+    payload["hook_event_name"] = json!(event);
+    payload["cwd"] = json!(std::env::current_dir().unwrap_or_default().display().to_string());
+    let Some(groups) = settings.pointer(&format!("/hooks/{event}")).and_then(Value::as_array) else { return };
+    for group in groups {
+        if let Some(matcher) = group.get("matcher").and_then(Value::as_str) {
+            if tool != Some(matcher) {
+                continue;
+            }
+        }
+        for h in group.get("hooks").and_then(Value::as_array).into_iter().flatten() {
+            let Some(command) = h.get("command").and_then(Value::as_str) else { continue };
+            let child = Command::new("/bin/sh").args(["-c", command]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+            if let Ok(mut child) = child {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(payload.to_string().as_bytes());
+                }
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+/// `-p` with `--input-format stream-json`: Claude without its window, as the Agent SDK runs it.
+/// It reads one JSON message a line and writes one a line, shaped like the CLI's:
+/// - each turn starts with `system/init`, then the prompt comes back (`isReplay`), then the turn;
+/// - `perm` asks permission for `Bash: rm -rf build` (`can_use_tool`, with a rule to keep);
+///   allowed it answers `permission allowed`, refused `permission refused` (or the turn stops,
+///   when the answer says `interrupt`);
+/// - `ask` asks a question (`AskUserQuestion`), and answers `decided myself` when refused;
+/// - `slow` runs until it is interrupted; `fail` fails (`is_error`, "Credit balance is too low");
+/// - anything else is answered with `echo: <text>`; a picture in it is counted (`[1 image]`);
+/// - `set_model`, `set_permission_mode` and `interrupt` are answered; the model `bad` is refused;
+/// - every line it reads is written to `.fake-claude.log`; it ends when its input ends.
+mod print {
+    use super::run_hook;
+    use serde_json::{json, Value};
+    use std::collections::VecDeque;
+    use std::io::{BufRead, Write};
+    use std::sync::mpsc;
+
+    struct P {
+        settings: Value,
+        session: String,
+        model: String,
+        mode: String,
+        rx: mpsc::Receiver<Value>,
+        queued: VecDeque<Value>,
+        log: std::fs::File,
+        cost: f64,
+        next: u64,
+    }
+
+    fn emit(m: Value) {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{m}");
+        let _ = out.flush();
+    }
+
+    impl P {
+        fn hook(&self, event: &str, payload: Value) {
+            run_hook(&self.settings, &self.session, event, None, payload);
+        }
+
+        fn respond(id: &Value, response: Value) {
+            emit(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": response}}));
+        }
+
+        /// A control request from the host. Returns true for an interrupt.
+        fn control(&mut self, m: &Value) -> bool {
+            let id = m.get("request_id").cloned().unwrap_or(Value::Null);
+            let r = &m["request"];
+            match r["subtype"].as_str().unwrap_or("") {
+                "set_model" => {
+                    let model = r["model"].as_str().unwrap_or("");
+                    if model == "bad" {
+                        emit(json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "unknown model: bad"}}));
+                    } else {
+                        self.model = format!("claude-{model}-fake");
+                        Self::respond(&id, json!({"model": self.model}));
+                    }
+                }
+                "set_permission_mode" => {
+                    self.mode = r["mode"].as_str().unwrap_or("default").to_string();
+                    Self::respond(&id, json!({"mode": self.mode}));
+                    emit(json!({"type": "system", "subtype": "status", "status": null, "permissionMode": self.mode, "session_id": self.session}));
+                }
+                "interrupt" => {
+                    Self::respond(&id, json!({"still_queued": []}));
+                    return true;
+                }
+                other => emit(json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": format!("unknown {other}")}})),
+            }
+            false
+        }
+
+        /// The next message from the host, or None when its input ended.
+        fn recv(&mut self) -> Option<Value> {
+            self.rx.recv().ok()
+        }
+
+        /// Wait for the answer to our request `id`; prompts that come meanwhile wait their turn.
+        /// None: the turn was interrupted (or the input ended).
+        fn answer(&mut self, id: &str) -> Option<Value> {
+            loop {
+                let m = self.recv()?;
+                match m["type"].as_str() {
+                    Some("control_response") if m.pointer("/response/request_id").and_then(Value::as_str) == Some(id) => {
+                        return m.pointer("/response/response").cloned();
+                    }
+                    Some("control_request") => {
+                        if self.control(&m) {
+                            return None;
+                        }
+                    }
+                    Some("user") => self.queued.push_back(m),
+                    _ => {}
+                }
+            }
+        }
+
+        fn result(&mut self, subtype: &str, is_error: bool, result: Option<&str>) {
+            self.cost += 0.0125;
+            emit(json!({"type": "result", "subtype": subtype, "is_error": is_error, "result": result, "total_cost_usd": self.cost, "num_turns": 1, "session_id": self.session, "stop_reason": null}));
+        }
+
+        fn say(&self, text: &str) {
+            emit(json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}, "session_id": self.session}));
+        }
+
+        fn ask(&mut self, tool: &str, input: Value, suggestions: Value) -> Option<Value> {
+            self.next += 1;
+            let id = format!("fake-perm-{}", self.next);
+            emit(json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": format!("toolu_{}", self.next), "name": tool, "input": input}]}}));
+            emit(json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool", "tool_name": tool, "display_name": tool, "input": input, "permission_suggestions": suggestions, "tool_use_id": format!("toolu_{}", self.next)}}));
+            self.answer(&id)
+        }
+
+        fn turn(&mut self, m: Value) {
+            let content = m.pointer("/message/content").cloned().unwrap_or(Value::Null);
+            let (text, images) = match &content {
+                Value::String(t) => (t.clone(), 0),
+                Value::Array(blocks) => (
+                    blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join(""),
+                    blocks.iter().filter(|b| b["type"] == "image").count(),
+                ),
+                _ => (String::new(), 0),
+            };
+            emit(json!({"type": "system", "subtype": "init", "session_id": self.session, "model": self.model, "permissionMode": self.mode, "apiKeySource": "none", "tools": ["Bash"]}));
+            let mut replay = m.clone();
+            replay["isReplay"] = json!(true);
+            emit(replay);
+            self.hook("UserPromptSubmit", json!({"prompt": text, "permission_mode": self.mode}));
+            match text.trim() {
+                "perm" => {
+                    let input = json!({"command": "rm -rf build", "description": "Remove the build folder"});
+                    let rules = json!([{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "rm -rf build"}], "behavior": "allow", "destination": "localSettings"}]);
+                    match self.ask("Bash", input, rules) {
+                        None => self.result("error_during_execution", true, None),
+                        Some(a) if a["behavior"] == "allow" => {
+                            let kept = if a.get("updatedPermissions").map_or(false, |p| p.is_array()) { " (and kept the rule)" } else { "" };
+                            self.say(&format!("permission allowed{kept}"));
+                            self.result("success", false, Some(&format!("permission allowed{kept}")));
+                            self.hook("Stop", json!({"last_assistant_message": "permission allowed"}));
+                        }
+                        Some(a) => {
+                            let message = a["message"].as_str().unwrap_or("refused");
+                            emit(json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": message, "is_error": true, "tool_use_id": "toolu"}]}}));
+                            if a["interrupt"] == true {
+                                self.result("error_during_execution", true, None);
+                            } else {
+                                self.say("permission refused");
+                                self.result("success", false, Some("permission refused"));
+                            }
+                        }
+                    }
+                }
+                "ask" => {
+                    let input = json!({"questions": [{"question": "Which one?", "options": [{"label": "Red"}, {"label": "Blue"}]}]});
+                    match self.ask("AskUserQuestion", input, json!([])) {
+                        None => self.result("error_during_execution", true, None),
+                        Some(a) => {
+                            let answer = if a["behavior"] == "deny" { "decided myself" } else { "got an answer" };
+                            self.say(answer);
+                            self.result("success", false, Some(answer));
+                        }
+                    }
+                }
+                "slow" => {
+                    emit(json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_slow", "name": "Bash", "input": {"command": "sleep 600"}}]}}));
+                    loop {
+                        let Some(m) = self.recv() else { return };
+                        match m["type"].as_str() {
+                            Some("control_request") if self.control(&m) => break,
+                            Some("user") => self.queued.push_back(m),
+                            _ => {}
+                        }
+                    }
+                    self.result("error_during_execution", true, None);
+                }
+                "fail" => self.result("success", true, Some("Credit balance is too low")),
+                _ => {
+                    let reply = if images > 0 { format!("echo: {text} [{images} image{}]", if images == 1 { "" } else { "s" }) } else { format!("echo: {text}") };
+                    self.say(&reply);
+                    self.result("success", false, Some(&reply));
+                    self.hook("Stop", json!({"last_assistant_message": reply}));
+                }
+            }
+        }
+    }
+
+    pub fn run(args: &[String], settings: Value, session: String, model: String, resumed: bool) -> ! {
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(".fake-claude.log").expect("log file");
+        let (tx, rx) = mpsc::channel();
+        let mut raw_log = log.try_clone().expect("log file");
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                let _ = writeln!(raw_log, "{line}");
+                if let Ok(m) = serde_json::from_str::<Value>(&line) {
+                    if tx.send(m).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let mode = args.iter().position(|a| a == "--permission-mode").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "default".to_string());
+        let mut p = P { settings, session, model, mode, rx, queued: VecDeque::new(), log, cost: 0.0, next: 0 };
+        let _ = &p.log;
+        p.hook("SessionStart", json!({"source": if resumed { "resume" } else { "startup" }, "model": p.model}));
+        if let Some(title) = args.iter().position(|a| a == "--name").and_then(|i| args.get(i + 1)) {
+            emit(json!({"type": "system", "subtype": "session_title_changed", "title": title, "session_id": p.session}));
+        }
+        loop {
+            let m = match p.queued.pop_front() {
+                Some(m) => m,
+                None => match p.recv() {
+                    Some(m) => m,
+                    None => break,
+                },
+            };
+            match m["type"].as_str() {
+                Some("user") => p.turn(m),
+                Some("control_request") => {
+                    p.control(&m);
+                }
+                _ => {}
+            }
+        }
+        p.hook("SessionEnd", json!({"reason": "other"}));
+        std::process::exit(0);
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -791,6 +1024,14 @@ fn main() {
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or(Value::Null);
+    // Headless (`-p`): no window, JSON lines in and out.
+    if args.iter().any(|a| a == "-p" || a == "--print") {
+        let started = json!({"args": args, "config_dir": std::env::var("CLAUDE_CONFIG_DIR").ok(), "claudecode": std::env::var("CLAUDECODE").ok(), "clb_session": std::env::var("CLB_SESSION").ok(), "classic": std::env::var("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN").ok()});
+        let _ = std::fs::write(".fake-claude.start", started.to_string());
+        let resumed = args.iter().any(|a| a == "--resume" || a == "--continue");
+        let session = value_of("--session-id").or_else(|| value_of("--resume")).unwrap_or_else(|| "continued-conversation".to_string());
+        print::run(&args, settings, session, value_of("--model").unwrap_or_else(|| "claude-opus-5-5".to_string()), resumed);
+    }
     let log = std::fs::OpenOptions::new().create(true).append(true).open(".fake-claude.log").expect("log file");
     let mut saved: libc::termios = unsafe { std::mem::zeroed() };
     raw_mode(true, &mut saved);

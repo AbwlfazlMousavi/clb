@@ -3,7 +3,7 @@ use crate::keys::Key;
 use crate::paths::Paths;
 use crate::state::SessionView;
 use crate::util::{fmt_dur, home_dir, now_secs, one_line, short_path, sleep_ms};
-use crate::{accounts, agents, close, control, daemon, doctor, folders, gui, hints, hook, input, launch, naming, registry, screen, tui, usage};
+use crate::{accounts, agents, close, control, daemon, doctor, folders, gui, headless, hints, hook, input, launch, naming, registry, screen, tui, usage};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
 use std::io::Read;
@@ -53,6 +53,17 @@ Examples:
   clb new -a claude3 -p work --continue     go on with the most recent Claude conversation there
   clb new -a claude3 -p work --pick         choose from Claude's list of earlier conversations there
 
+  clb new -a api -p work --headless --prompt 'fix the failing test'
+                                            a headless session (claude -p), with a first prompt
+  clb new -a api -p work -- -p --model sonnet   the same: -p after -- asks for a headless session
+
+A headless session runs Claude without its interactive window, as `claude -p` does, the way the
+Agent SDK runs it: for a plan that pays only for that (an API credit that covers the Agent SDK and
+`claude -p`). It is listed, sent prompts, answered, stopped, closed and resumed like any other;
+its screen shows the prompts, Claude's text, the tools it uses and what each turn cost, and
+permission prompts are answered with `clb choose` or `clb key`. `clb accounts headless <name>` makes
+every session of an account headless, also those started from the page or the bot.
+
 The folder can be any folder on this Mac. Something that starts with / ~ or . is a path;
 otherwise the part before the first / is looked up among the saved names (`clb folder ls`).
 
@@ -73,6 +84,8 @@ Examples:
   clb accounts login claude7           log in to it (Claude's own login, in this terminal)
   clb accounts hide claude5            leave it out of clb: no card, not offered for new sessions
   clb accounts show claude5            show it again (also one clb does not have yet, from --all)
+  clb accounts headless api on         start every session of `api` headless (claude -p): for a
+                                       plan that pays only for that, such as an API credit
   clb accounts --rescan                add the logged-in accounts found since `clb init`
 
 A new command is written between the lines `# >>> clb accounts >>>` and `# <<< clb accounts <<<`
@@ -366,6 +379,12 @@ enum Cmd {
         /// Let Claude show its list of earlier conversations in that folder, to pick one
         #[arg(long)]
         pick: bool,
+        /// Run Claude headless (claude -p), for a plan that pays only for that
+        #[arg(long)]
+        headless: bool,
+        /// A first prompt for a headless session, sent as soon as it runs
+        #[arg(long, value_name = "TEXT")]
+        prompt: Option<String>,
         /// Flags for claude itself, after `--`
         #[arg(last = true)]
         claude_args: Vec<String>,
@@ -573,6 +592,14 @@ enum Cmd {
         #[arg(long)]
         dir: PathBuf,
     },
+    /// What a headless session's pane runs: claude -p, and clb's side of talking to it
+    #[command(hide = true)]
+    Headless {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -602,6 +629,13 @@ enum AccountCmd {
     Hide {
         /// The account (a name from `clb accounts`)
         name: String,
+    },
+    /// Start every session of an account headless (claude -p), or interactive again
+    Headless {
+        /// The account (a name from `clb accounts`)
+        name: String,
+        /// on or off (nothing: say how it is now)
+        state: Option<String>,
     },
 }
 
@@ -637,19 +671,20 @@ fn run(cli: Cli) -> Result<i32> {
     let cmd = cli.cmd.unwrap_or(Cmd::Ui);
     // For the commands that only print: end quietly when the reader goes away (`clb ls | head`).
     // The bot and the full-screen list keep the default, so a closed connection cannot end them.
-    if !matches!(cmd, Cmd::Serve { .. } | Cmd::Gui { .. } | Cmd::Ui | Cmd::Pair | Cmd::Hook { .. }) {
+    if !matches!(cmd, Cmd::Serve { .. } | Cmd::Gui { .. } | Cmd::Ui | Cmd::Pair | Cmd::Hook { .. } | Cmd::Headless { .. }) {
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     }
     // These two must work before a config exists (and the hook must stay fast).
     match &cmd {
         Cmd::Hook { event, dir } => return Ok(hook::run(event, dir)),
+        Cmd::Headless { dir, argv } => return Ok(headless::run(dir, argv)),
         Cmd::Init { force } => return init(*force),
         _ => {}
     }
     let ctx = Ctx::load()?;
     ctx.tmux().ensure_conf()?;
     match cmd {
-        Cmd::Hook { .. } | Cmd::Init { .. } => unreachable!(),
+        Cmd::Hook { .. } | Cmd::Headless { .. } | Cmd::Init { .. } => unreachable!(),
         Cmd::Doctor => Ok(doctor::run(&ctx)),
         Cmd::Accounts { action: Some(action), .. } => accounts_command(&ctx, action),
         Cmd::Accounts { all: true, .. } => {
@@ -684,7 +719,8 @@ fn run(cli: Cli) -> Result<i32> {
                 } else {
                     ""
                 };
-                println!("{:<10} {}{}", a.name, u.line(now), login);
+                let kind = if a.headless { "  headless" } else { "" };
+                println!("{:<10} {}{}{}", a.name, u.line(now), login, kind);
             }
             if ctx.cfg.shown().next().is_none() {
                 println!("no accounts are shown in clb (`clb accounts --all` lists every account on this Mac)");
@@ -695,13 +731,23 @@ fn run(cli: Cli) -> Result<i32> {
             }
             Ok(0)
         }
-        Cmd::New { account, path, name, attach, continue_last, pick, mut claude_args } => {
+        Cmd::New { account, path, name, attach, continue_last, pick, headless, prompt, mut claude_args } => {
             claude_args.extend(launch::conversation_flags(if continue_last { "continue" } else if pick { "pick" } else { "new" })?);
             let meta = launch::launch(
                 &ctx,
-                launch::NewSession { account: &account, path: &path, name: name.as_deref(), claude_args: &claude_args, origin: "local", allow_risky: true },
+                launch::NewSession {
+                    account: &account,
+                    path: &path,
+                    name: name.as_deref(),
+                    claude_args: &claude_args,
+                    origin: "local",
+                    allow_risky: true,
+                    headless,
+                    prompt: prompt.as_deref(),
+                },
             )?;
-            println!("started {} in {}", meta.tag(), short_path(Path::new(&meta.cwd)));
+            let kind = if meta.headless { " (headless)" } else { "" };
+            println!("started {}{kind} in {}", meta.tag(), short_path(Path::new(&meta.cwd)));
             if attach {
                 return attach_session(&ctx, &meta.id);
             }
@@ -950,6 +996,12 @@ fn run(cli: Cli) -> Result<i32> {
                     Ok(0)
                 }
                 Some(name) => match control::set_model(&ctx, &id, Some(&name), "local") {
+                    Ok(sent) if registry::get(&ctx, &id).map_or(false, |v| v.meta.headless) => {
+                        let now = registry::get(&ctx, &id)?.model.unwrap_or_else(|| name.clone());
+                        let _ = sent;
+                        println!("{id} runs on {now} now (for this session only)");
+                        Ok(0)
+                    }
                     Ok(sent) => {
                         println!("{}", if sent.queued { "Claude is busy; the model changes after the current turn" } else { "asked Claude to change the model" });
                         println!("note: Claude saves this as the default model for new sessions of that account");
@@ -1172,6 +1224,26 @@ fn accounts_command(ctx: &Ctx, action: AccountCmd) -> Result<i32> {
                 println!("{note}");
             }
             Ok(if matches!(shown.feed, crate::feed::Wired::Failed(_)) { 1 } else { 0 })
+        }
+        AccountCmd::Headless { name, state } => {
+            let account = ctx.account(&name)?.clone();
+            let wanted = match state.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                None => {
+                    println!("{} starts its sessions {}", account.name, if account.headless { "headless (claude -p)" } else { "as interactive windows" });
+                    return Ok(0);
+                }
+                Some("on" | "yes" | "true") => true,
+                Some("off" | "no" | "false") => false,
+                Some(other) => bail!("{other:?}: say on or off"),
+            };
+            crate::config::Config::set_headless(&ctx.paths, &account.name, wanted)?;
+            if wanted {
+                println!("{} starts every new session headless (claude -p) now, also from the page and the bot", account.name);
+            } else {
+                println!("{} starts its sessions as interactive windows again", account.name);
+            }
+            println!("(sessions that run already stay as they are)");
+            Ok(0)
         }
         AccountCmd::Hide { name } => {
             let found = accounts::find(&ctx.cfg, &name)?;

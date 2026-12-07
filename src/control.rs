@@ -48,7 +48,8 @@ pub fn mode_name(reported: &str) -> String {
 
 /// The mode a session is in now: what its screen says, else what it reported with its last turn.
 pub fn mode(ctx: &Ctx, view: &SessionView) -> Option<String> {
-    if view.alive {
+    // A headless session has no line that shows it: its runner reports each change.
+    if view.alive && !view.meta.headless {
         if let Some(found) = screen::peek(ctx, &view.meta.tmux_name()).ok().and_then(|text| mode_on_screen(&text)) {
             return Some(found);
         }
@@ -65,6 +66,10 @@ pub fn next_mode(ctx: &Ctx, id: &str, origin: &str) -> Result<String> {
     }
     if view.status.blocks_text() {
         return Err(input::DialogOpen("a dialog is open in the session; answer it first, then change the mode".into()).into());
+    }
+    if view.meta.headless {
+        let next = crate::headless::next_mode(view.permission_mode.as_deref());
+        return set_mode_headless(ctx, id, next, origin);
     }
     let before = mode(ctx, &view);
     input::send_key(ctx, id, Key::ShiftTab, origin)?;
@@ -90,6 +95,10 @@ pub fn valid_model(name: &str) -> bool {
 /// without one Claude shows its list on the session's screen, to choose with the keys.
 /// Note that Claude saves the choice as the default model for new sessions of that account.
 pub fn set_model(ctx: &Ctx, id: &str, name: Option<&str>, origin: &str) -> Result<input::Sent> {
+    let view = registry::get(ctx, id)?;
+    if view.meta.headless {
+        return set_model_headless(ctx, id, &view, name, origin);
+    }
     let command = match name.map(str::trim).filter(|n| !n.is_empty()) {
         Some(name) if valid_model(name) => format!("/model {name}"),
         Some(name) => bail!("{name:?} does not look like a model name (for example: opus, sonnet, haiku)"),
@@ -134,4 +143,48 @@ mod tests {
             assert!(!valid_model(bad), "{bad}");
         }
     }
+}
+
+/// The permission mode of a headless session: asked of Claude through its runner, which reports
+/// the mode Claude says it is in now.
+fn set_mode_headless(ctx: &Ctx, id: &str, mode: &str, origin: &str) -> Result<String> {
+    let dir = ctx.paths.session_dir(id);
+    let before = crate::journal::len(&dir);
+    let started = crate::util::now_ms();
+    crate::headless::post(&dir, serde_json::json!({"mode": mode}))?;
+    let _ = crate::journal::append(&dir, "clb", "ModeAsked", serde_json::json!({"mode": mode, "origin": origin}));
+    let done = input::wait_for(&dir, before, started, 3000, |e| e.src == crate::headless::SRC && ((e.event == "Mode" && e.str("mode") == Some(mode)) || e.event == "Refused"));
+    let now = registry::get(ctx, id)?;
+    match now.permission_mode {
+        Some(shown) if done && shown == mode_name(mode) => Ok(shown),
+        _ => bail!("Claude did not change to {} (see `clb screen {id}`)", mode_name(mode)),
+    }
+}
+
+/// The model of a headless session: a name is needed, as there is no list to pick from on a screen.
+/// The change is for this session only.
+fn set_model_headless(ctx: &Ctx, id: &str, view: &SessionView, name: Option<&str>, origin: &str) -> Result<input::Sent> {
+    let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
+        bail!("a headless session has no list of models to show; give a name (for example: opus, sonnet, haiku)");
+    };
+    if !valid_model(name) {
+        bail!("{name:?} does not look like a model name (for example: opus, sonnet, haiku)");
+    }
+    if !view.alive {
+        bail!("session {id} is not running");
+    }
+    let dir = ctx.paths.session_dir(id);
+    let before = crate::journal::len(&dir);
+    let started = crate::util::now_ms();
+    crate::headless::post(&dir, serde_json::json!({"model": name}))?;
+    let _ = crate::journal::append(&dir, "clb", "ModelAsked", serde_json::json!({"model": name, "origin": origin}));
+    let changed = input::wait_for(&dir, before, started, 3000, |e| e.src == crate::headless::SRC && (e.event == "Model" || e.event == "Refused"));
+    let refused = crate::journal::read_from(&dir, before).0.into_iter().find(|e| e.src == crate::headless::SRC && e.event == "Refused");
+    if let Some(e) = refused {
+        bail!("Claude did not change the model: {}", e.str("error").unwrap_or("refused"));
+    }
+    if !changed {
+        bail!("Claude did not answer the change of model (see `clb screen {id}`)");
+    }
+    Ok(input::Sent { queued: false, command: true, confirmed: Some(true) })
 }

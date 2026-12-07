@@ -20,6 +20,10 @@ pub struct SessionMeta {
     pub created_at: u64,
     /// `local` or `telegram`.
     pub origin: String,
+    /// Claude runs headless (`claude -p` in its streaming mode) under clb's runner, not as an
+    /// interactive window (see `headless`).
+    #[serde(default)]
+    pub headless: bool,
 }
 
 impl SessionMeta {
@@ -107,6 +111,8 @@ pub struct Fold {
     pub given: Option<String>,
     /// Whether Claude was told the given name too (`--name`, or its own `/rename`).
     given_synced: bool,
+    /// A headless session: its runner reports the state (`src: "run"`), the hooks only add facts.
+    pub headless: bool,
 }
 
 fn tool_summary(payload: &Value) -> String {
@@ -130,6 +136,19 @@ fn question_summary(payload: &Value) -> String {
 }
 
 impl Fold {
+    /// The fold a session's events start from.
+    pub fn for_meta(meta: &SessionMeta) -> Fold {
+        Fold { headless: meta.headless, ..Fold::default() }
+    }
+
+    fn add_claude_id(&mut self, id: Option<&str>) {
+        if let Some(id) = id {
+            if !self.claude_ids.iter().any(|known| known == id) {
+                self.claude_ids.push(id.to_string());
+            }
+        }
+    }
+
     pub fn apply(&mut self, e: &Event) {
         self.last_ts = e.ts;
         if e.src == "hook" {
@@ -141,13 +160,74 @@ impl Fold {
                 self.model = Some(model.to_string());
             }
         }
+        // In a headless session the runner knows the state: no hook reports an interrupt or a
+        // refused tool there, and the CLI's own list of sessions does not show its state. The
+        // hooks still tell which conversation it is and when it ends.
+        if self.headless && (e.src == "hook" || (e.src == "clb" && e.event == "Probe")) {
+            match e.event.as_str() {
+                "SessionStart" if e.src == "hook" => self.add_claude_id(e.str("session_id")),
+                "SessionEnd" => self.closed = true,
+                _ => {}
+            }
+            return;
+        }
         match (e.src.as_str(), e.event.as_str()) {
-            ("hook", "SessionStart") => {
-                if let Some(id) = e.str("session_id") {
-                    if !self.claude_ids.iter().any(|known| known == id) {
-                        self.claude_ids.push(id.to_string());
-                    }
+            // ---- What a headless session's runner reports (`headless::run`).
+            ("run", "Ready") => {
+                if self.status == Status::Starting {
+                    self.status = Status::Idle;
+                    self.dialog_seq += 1;
                 }
+            }
+            ("run", "Init") => {
+                self.add_claude_id(e.str("session_id"));
+                if let Some(model) = e.str("model") {
+                    self.model = Some(model.to_string());
+                }
+                if let Some(mode) = e.str("permission_mode") {
+                    self.permission_mode = Some(crate::control::mode_name(mode));
+                }
+            }
+            ("run", "Prompt") => {
+                self.status = Status::Busy;
+                self.pending = None;
+                self.last_prompt = e.str("prompt").map(str::to_string);
+            }
+            ("run", "Ask") => {
+                self.status = Status::Waiting("permission".into());
+                self.pending = e.str("summary").map(str::to_string);
+                self.dialog_seq += 1;
+            }
+            ("run", "Answered") => {
+                if self.status.is_waiting() {
+                    self.status = Status::Busy;
+                }
+                self.pending = None;
+                self.dialog_seq += 1;
+            }
+            ("run", "Result") => {
+                let failed = e.payload.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                self.status = if failed { Status::Error(one_line(e.str("error").unwrap_or("the turn failed"), 200)) } else { Status::Idle };
+                self.pending = None;
+                self.dialog_seq += 1;
+                if let Some(text) = e.str("result").filter(|t| !t.is_empty()) {
+                    self.last_result = Some(text.to_string());
+                    self.last_result_ts = e.ts;
+                }
+            }
+            ("run", "Mode") => {
+                if let Some(mode) = e.str("mode") {
+                    self.permission_mode = Some(crate::control::mode_name(mode));
+                }
+            }
+            ("run", "Model") => {
+                if let Some(model) = e.str("model") {
+                    self.model = Some(model.to_string());
+                }
+            }
+            // ---- What the hooks of an interactive session report.
+            ("hook", "SessionStart") => {
+                self.add_claude_id(e.str("session_id"));
                 self.status = Status::Idle;
                 self.pending = None;
                 self.dialog_seq += 1;
@@ -219,7 +299,8 @@ impl Fold {
                 self.closed = true;
             }
             // Esc was pressed through clb: an interrupt fires no hook, so record it here.
-            ("clb", "Cancel") => self.interrupted(),
+            // (A headless session's runner says when the turn really stopped: `run` `Result`.)
+            ("clb", "Cancel") if !self.headless => self.interrupted(),
             ("clb", "Key") if e.str("key") == Some("esc") => self.interrupted(),
             // The CLI's own session list disagreed with what the hooks said (for example the turn
             // was interrupted from the keyboard, or a picker is open).
@@ -271,8 +352,8 @@ impl Fold {
                 self.given = e.str("name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
                 self.given_synced = e.payload.get("synced").and_then(Value::as_bool).unwrap_or(false);
             }
-            // Claude's own name for the session changed.
-            ("clb", "Title") => {
+            // Claude's own name for the session changed (a headless session's runner reports it too).
+            ("clb" | "run", "Title") => {
                 let title = e.str("title").map(str::to_string);
                 // Claude knew the given name and now shows another one: it was renamed inside
                 // Claude (its /rename), so that newer name is the one to show.
@@ -384,7 +465,7 @@ impl SessionView {
 }
 
 pub fn derive(meta: &SessionMeta, events: &[Event], pane: Option<&PaneInfo>, now: u64) -> SessionView {
-    let mut fold = Fold::default();
+    let mut fold = Fold::for_meta(meta);
     for e in events {
         fold.apply(e);
     }
@@ -406,6 +487,7 @@ mod tests {
             argv: vec![],
             created_at: 1000,
             origin: "local".into(),
+            headless: false,
         }
     }
     fn ev(src: &str, event: &str, payload: Value) -> Event {
@@ -613,5 +695,52 @@ mod tests {
             ev("hook", "StopFailure", json!({"error": "rate_limit"})),
         ];
         assert_eq!(status(&events), Status::Error("rate_limit".into()));
+    }
+
+    #[test]
+    fn a_headless_session_follows_its_runner_not_the_hooks() {
+        let mut m = meta();
+        m.headless = true;
+        let at = |events: &[Event]| derive(&m, events, Some(&live()), 1001);
+        let mut events = vec![ev("hook", "SessionStart", json!({"session_id": "s1"}))];
+        assert_eq!(at(&events).status, Status::Starting, "only the runner says it takes prompts");
+        assert_eq!(at(&events).claude_ids, ["s1"], "the hook still says which conversation it is");
+        events.push(ev("run", "Ready", json!({})));
+        assert_eq!(at(&events).status, Status::Idle);
+
+        events.push(ev("run", "Prompt", json!({"prompt": "run it"})));
+        events.push(ev("run", "Init", json!({"session_id": "s1", "model": "claude-haiku-5-5", "permission_mode": "default"})));
+        // A hook that comes late cannot turn the state back.
+        events.push(ev("hook", "Stop", json!({"last_assistant_message": "late"})));
+        let v = at(&events);
+        assert_eq!((v.status.clone(), v.last_prompt.as_deref()), (Status::Busy, Some("run it")));
+        assert_eq!((v.model.as_deref(), v.permission_mode.as_deref()), (Some("claude-haiku-5-5"), Some("manual mode")));
+
+        events.push(ev("run", "Ask", json!({"summary": "Bash: rm -rf build", "choices": ["Yes", "No (esc)"]})));
+        let v = at(&events);
+        assert_eq!((v.status.clone(), v.pending.as_deref()), (Status::Waiting("permission".into()), Some("Bash: rm -rf build")));
+        let seq = v.dialog_seq;
+        events.push(ev("run", "Answered", json!({"label": "Yes"})));
+        let v = at(&events);
+        assert_eq!(v.status, Status::Busy);
+        assert!(v.dialog_seq > seq);
+
+        events.push(ev("run", "Result", json!({"result": "done", "is_error": false})));
+        assert_eq!((at(&events).status, at(&events).last_result.as_deref()), (Status::Idle, Some("done")));
+        // An interrupted turn is no error; a failed one is.
+        events.push(ev("run", "Prompt", json!({"prompt": "again"})));
+        events.push(ev("run", "Result", json!({"result": null, "is_error": false, "interrupted": true})));
+        assert_eq!((at(&events).status, at(&events).last_result.as_deref()), (Status::Idle, Some("done")));
+        events.push(ev("run", "Prompt", json!({"prompt": "pay"})));
+        events.push(ev("run", "Result", json!({"result": "Credit balance is too low", "is_error": true, "error": "Credit balance is too low"})));
+        assert_eq!(at(&events).status, Status::Error("Credit balance is too low".into()));
+        // The CLI's own list of sessions does not decide either.
+        events.push(ev("clb", "Probe", json!({"status": "idle"})));
+        assert_eq!(at(&events).status, Status::Error("Credit balance is too low".into()));
+        events.push(ev("run", "Mode", json!({"mode": "plan"})));
+        events.push(ev("run", "Model", json!({"model": "claude-sonnet-5-5"})));
+        events.push(ev("run", "Title", json!({"title": "Fix the build"})));
+        let v = at(&events);
+        assert_eq!((v.permission_mode.as_deref(), v.model.as_deref(), v.name.as_str()), (Some("plan mode"), Some("claude-sonnet-5-5"), "Fix the build"));
     }
 }

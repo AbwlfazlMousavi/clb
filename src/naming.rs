@@ -38,7 +38,9 @@ pub fn rename(ctx: &Ctx, id: &str, name: &str, origin: &str) -> Result<Renamed> 
     let view = registry::get(ctx, id)?;
     let mut told_claude = false;
     let mut note = None;
-    if !wanted.is_empty() && view.alive {
+    if !wanted.is_empty() && view.alive && view.meta.headless {
+        // Claude's /rename is a command of its interactive window; clb keeps the name.
+    } else if !wanted.is_empty() && view.alive {
         if view.status.blocks_text() {
             note = Some("a dialog is open in the session, so Claude itself still has the old name; clb shows the new one".to_string());
         } else {

@@ -222,7 +222,8 @@ fn bad_requests_are_refused_before_anything_starts() {
         (vec!["new", "-a", "nobody", "-p", dir.as_str()], "no account named"),
         (vec!["new", "-a", "main", "-p", "/definitely/not/here"], "does not exist"),
         (vec!["new", "-a", "main", "-p", dir.as_str(), "--", "--settings", "x.json"], "cannot be used with clb"),
-        (vec!["new", "-a", "main", "-p", dir.as_str(), "--", "-p"], "cannot be used with clb"),
+        (vec!["new", "-a", "main", "-p", dir.as_str(), "--", "--bg"], "cannot be used with clb"),
+        (vec!["new", "-a", "main", "-p", dir.as_str(), "--", "-p", "--output-format", "json"], "sets that itself"),
         (vec!["send", "zzzz", "hi"], "no session matches"),
         (vec!["key", "zzzz", "enter"], "no session matches"),
     ] {

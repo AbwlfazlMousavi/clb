@@ -17,6 +17,10 @@ const KEEP_ENDED_SECS: u64 = 30 * 86_400;
 /// Claude's own name for a session is in its terminal title. When it changed, write it into the
 /// session's record, so it is also known after the session has ended.
 fn sync_title(dir: &Path, fold: &mut Fold, pane: Option<&PaneInfo>) {
+    // A headless session draws no title: its runner reports Claude's name for it.
+    if fold.headless {
+        return;
+    }
     let Some(title) = pane.filter(|p| !p.dead).and_then(|p| claude_title(&p.title)) else { return };
     if fold.title.as_deref() == Some(title.as_str()) {
         return;
@@ -32,7 +36,8 @@ fn sync_title(dir: &Path, fold: &mut Fold, pane: Option<&PaneInfo>) {
 /// interrupted at the keyboard. Claude's own status line shows all of it. When what it shows
 /// differs from what is known, write it into the session's record.
 fn sync_seen(ctx: &Ctx, dir: &Path, meta: &SessionMeta, fold: &mut Fold, pane: Option<&PaneInfo>) {
-    if !pane.map_or(false, |p| !p.dead) {
+    // A headless session has no status line of Claude's; its runner reports the state.
+    if meta.headless || !pane.map_or(false, |p| !p.dead) {
         return;
     }
     // A hook's word is trusted for a few seconds: the screen may not have followed it yet.
@@ -103,7 +108,7 @@ impl Cache {
             let dir = ctx.paths.session_dir(&id);
             if !self.entries.contains_key(&id) {
                 let Some(meta) = load_meta(&dir) else { continue };
-                self.entries.insert(id.clone(), Entry { meta, fold: Fold::default(), offset: 0 });
+                self.entries.insert(id.clone(), Entry { fold: Fold::for_meta(&meta), meta, offset: 0 });
             }
             let entry = self.entries.get_mut(&id).expect("just inserted");
             let (events, offset) = journal::read_from(&dir, entry.offset);
@@ -184,7 +189,7 @@ pub fn get(ctx: &Ctx, id: &str) -> Result<SessionView> {
     }
     let dir = ctx.paths.session_dir(id);
     let meta = load_meta(&dir).ok_or_else(|| anyhow!("no session with id {id}"))?;
-    let mut fold = Fold::default();
+    let mut fold = Fold::for_meta(&meta);
     for event in journal::read_all(&dir) {
         fold.apply(&event);
     }

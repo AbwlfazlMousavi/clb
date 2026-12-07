@@ -52,7 +52,7 @@ pub fn folder_id(path: &str) -> String {
 pub fn discover(home: &Path) -> Vec<Account> {
     let mut found = Vec::new();
     if home.join(".claude").is_dir() {
-        found.push(Account { name: "claude".to_string(), config_dir: String::new(), usage_key: "claude".to_string(), hidden: false });
+        found.push(Account { name: "claude".to_string(), config_dir: String::new(), usage_key: "claude".to_string(), hidden: false, headless: false });
     }
     let mut numbered: Vec<(u32, String)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(home) {
@@ -67,7 +67,7 @@ pub fn discover(home: &Path) -> Vec<Account> {
     }
     numbered.sort();
     for (n, dir) in numbered {
-        found.push(Account { name: format!("claude{n}"), usage_key: folder_id(&dir), config_dir: dir, hidden: false });
+        found.push(Account { name: format!("claude{n}"), usage_key: folder_id(&dir), config_dir: dir, hidden: false, headless: false });
     }
     found
 }
@@ -161,7 +161,7 @@ impl Found {
     }
 
     fn account(&self) -> Account {
-        Account { name: self.name.clone(), config_dir: self.config_dir.clone(), usage_key: folder_id(&self.config_dir), hidden: false }
+        Account { name: self.name.clone(), config_dir: self.config_dir.clone(), usage_key: folder_id(&self.config_dir), hidden: false, headless: false }
     }
 }
 
@@ -437,7 +437,7 @@ pub fn create(ctx: &Ctx, name: Option<&str>, folder: Option<&str>, write_command
             return Err(e);
         }
     }
-    let account = Account { name: name.clone(), usage_key: folder_id(&config_dir), config_dir, hidden: false };
+    let account = Account { name: name.clone(), usage_key: folder_id(&config_dir), config_dir, hidden: false, headless: false };
     Config::add_accounts(&ctx.paths, &[account.clone()])?;
     let feed = crate::feed::wire(&ctx.cfg, &account.config_dir);
     let command = match (rc, existing) {

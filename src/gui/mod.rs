@@ -890,6 +890,8 @@ fn state(app: &App) -> Value {
                 "resumable": !v.alive && v.resume_id().is_some(),
                 "model": v.model,
                 "account": v.meta.account,
+                // Claude runs headless (claude -p) in it: no screen of Claude's own, see `headless`.
+                "headless": v.meta.headless,
                 "cwd": short_path(Path::new(&v.meta.cwd)),
                 // The sessions of one folder are one workspace (`clb ws`).
                 "workspace": crate::workspace::key(&v.meta.cwd),
@@ -1127,6 +1129,8 @@ fn new_session(app: &App, body: &Value) -> Answer {
         claude_args: &flags,
         origin: "gui",
         allow_risky: confirmed,
+        headless: body.get("headless").and_then(Value::as_bool).unwrap_or(false),
+        prompt: None,
     };
     let meta = launch::launch(&ctx, request).map_err(|e| fail(400, e))?;
     // `clb new --attach`

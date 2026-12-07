@@ -215,12 +215,18 @@ fn a_session_driven_from_the_page() {
     assert_eq!(page.api("new", json!({"account": "nobody", "path": work})).0, 400);
     assert_eq!(page.api("new", json!({"account": "second", "path": "/definitely/not/here"})).0, 400);
     // Flags that can never be used with clb are refused, confirmed or not.
-    for flags in ["--settings x.json", "-p", "--bg"] {
+    for flags in ["--settings x.json", "--bg", "-p --output-format json"] {
         for risky in [false, true] {
             let (status, value) = page.api("new", json!({"account": "second", "path": work, "flags": flags, "risky": risky}));
             assert_eq!(status, 400, "{flags}: {value}");
         }
     }
+    // `-p` asks for a headless session (claude -p), and the page shows it as one.
+    let headless = page.ok("new", json!({"account": "second", "path": work, "flags": "-p"}))["id"].as_str().unwrap().to_string();
+    page.wait_kind(&headless, "idle");
+    assert_eq!(page.session(&headless)["headless"], true);
+    page.ok("close", json!({"id": headless}));
+    page.ok("forget", json!({"id": headless}));
     // Flags that switch the permission prompts off need a clear yes first.
     for flags in ["--dangerously-skip-permissions", "--permission-mode bypassPermissions", "--mcp-config x.json"] {
         let (status, value) = page.api("new", json!({"account": "second", "path": work, "flags": flags}));

@@ -114,7 +114,7 @@ pub fn suggestion(styled: &str) -> Option<String> {
 
 /// The suggestion of a session that is waiting for its next prompt, when it shows one.
 pub fn suggested(ctx: &Ctx, view: &crate::state::SessionView) -> Option<String> {
-    if !view.alive || !matches!(view.status, crate::state::Status::Idle | crate::state::Status::Background(_)) {
+    if view.meta.headless || !view.alive || !matches!(view.status, crate::state::Status::Idle | crate::state::Status::Background(_)) {
         return None;
     }
     suggestion(&ctx.tmux().capture_styled(&view.meta.tmux_name()).ok()?)

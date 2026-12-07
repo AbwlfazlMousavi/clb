@@ -276,6 +276,38 @@ a full model name); `clb send <id> /model` shows Claude's list on the session's 
 **Claude saves the model you choose as the default for new sessions of that account.** To use a
 model for one session only, start the session with it: `clb new … -- --model sonnet`.
 
+### Headless sessions (`claude -p`)
+
+Some plans pay only for Claude without its interactive window: `claude -p` and the Agent SDK. An
+API credit that covers "Claude Code via the Agent SDK and `claude -p`" is one; an interactive
+session on such an account fails with "Credit balance is too low". clb runs those accounts as
+**headless sessions**:
+
+```
+clb new -a api -p work --headless --prompt 'fix the failing test'
+clb new -a api -p work -- -p --model sonnet     # -p after -- asks for the same
+clb accounts headless api on                    # every new session of `api` is headless
+```
+
+A headless session is a session like the others: it is listed, has a card on the page and in the
+bot, is sent prompts (pictures too), is stopped, closed and resumed (it comes back headless). Its
+pane runs Claude in its streaming mode (`claude -p --input-format stream-json --output-format
+stream-json`) under a small runner of clb's, which shows the prompts, Claude's text, the tools it
+uses and what each turn cost, so `clb screen` and `clb attach` show the turn as it runs; a line
+typed into the attached pane is sent as a prompt.
+
+- **Permission prompts** come to clb (`--permission-prompt-tool stdio`) and are drawn like
+  Claude's own: answer them with `clb choose <id> <n>`, `clb key <id> 1` or Esc, on the page or in
+  the bot. "Yes, and don't ask again" keeps the rule Claude suggested; No refuses and stops the turn.
+- **`clb mode`** and **`clb model <name>`** are asked of Claude directly; the model changes for
+  that session only.
+- Not there, because only Claude's window has them: `!` shell lines, keys other than the
+  choices and Esc, Claude's `/command` and `@file` suggestions, `/usage`, and questions Claude asks
+  with choices (it is told to decide itself and say what it chose). A message sent while Claude
+  works waits, and Claude takes it when it can.
+- clb sets `--input-format`, `--output-format`, `--permission-prompt-tool` and
+  `--replay-user-messages` itself; they cannot be given by hand.
+
 ### Saved folders
 
 A session can start in any folder on this Mac. A folder you use often can be kept under a name,

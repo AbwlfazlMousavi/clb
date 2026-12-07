@@ -18,6 +18,7 @@ pub mod files;
 pub mod folders;
 pub mod gui;
 pub mod hardware;
+pub mod headless;
 pub mod hints;
 pub mod hook;
 pub mod input;

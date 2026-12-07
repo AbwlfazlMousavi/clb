@@ -1493,8 +1493,9 @@ impl Bot {
             .map(|a| usage::read(Path::new(&self.ctx.cfg.usage_dir), &a.usage_key, now).line(now))
             .unwrap_or_default();
         let mut text = format!(
-            "<b>{}</b> · {}\n<code>{}</code>\n{}\n",
+            "<b>{}</b>{} · {}\n<code>{}</code>\n{}\n",
             escape(&v.tag()),
+            if v.meta.headless { " · headless" } else { "" },
             escape(&v.status.label()),
             escape(&short_path(Path::new(&v.meta.cwd))),
             escape(&usage_line)
@@ -2058,7 +2059,7 @@ impl Bot {
         // A saved folder is started by its name, so the session is listed under that name.
         let path = self.wizard.label.clone().unwrap_or(path);
         self.wizard = Wizard::default();
-        let request = launch::NewSession { account: &account, path: &path, name: None, claude_args: &flags, origin: "telegram", allow_risky: false };
+        let request = launch::NewSession { account: &account, path: &path, name: None, claude_args: &flags, origin: "telegram", allow_risky: false, headless: false, prompt: None };
         match launch::launch(&self.ctx, request) {
             Ok(meta) => {
                 eprintln!("started session {} ({})", meta.id, meta.account);
@@ -2211,7 +2212,7 @@ mod tests {
         let view = |id: &str, account: &str, name: &str, status: Status| SessionView {
             name: name.to_string(),
             named_by: "claude",
-            meta: SessionMeta { id: id.into(), account: account.into(), config_dir: String::new(), cwd: "/p".into(), name: "p".into(), argv: vec![], created_at: 0, origin: "local".into() },
+            meta: SessionMeta { id: id.into(), account: account.into(), config_dir: String::new(), cwd: "/p".into(), name: "p".into(), argv: vec![], created_at: 0, origin: "local".into(), headless: false },
             status,
             alive: true,
             pid: Some(1),

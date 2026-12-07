@@ -418,6 +418,11 @@
     const account = make('span', 'tag', s.account);
     account.prepend(make('span', 'dot ' + accountColour(s.account)));
     meta.append(account);
+    if (s.headless) {
+      const headless = make('span', 'tag', 'headless');
+      headless.title = 'Claude runs headless (claude -p) in this session: its screen shows the turns, the tools and what they cost';
+      meta.append(headless);
+    }
     if (s.model) {
       const model = make('span', 'tag model', modelName(s.model));
       model.title = s.model;
@@ -583,7 +588,7 @@
     $('empty').hidden = !!s;
     if (!s) return;
     const ended = s.kind === 'ended';
-    $('p-tag').textContent = s.id + ' · ' + s.name + ' · ' + s.account;
+    $('p-tag').textContent = s.id + ' · ' + s.name + ' · ' + s.account + (s.headless ? ' · headless' : '');
     $('p-status').className = 'chip ' + s.kind;
     $('p-status').textContent = s.status;
     $('p-attached').hidden = !s.attached;

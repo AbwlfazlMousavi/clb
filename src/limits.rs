@@ -87,6 +87,9 @@ fn store(ctx: &Ctx, account: &str, bars: &[Bar]) -> Result<()> {
 /// dialog is never disturbed.
 pub fn read(ctx: &Ctx, id: &str, origin: &str) -> Result<Vec<Bar>> {
     let view = registry::get(ctx, id)?;
+    if view.meta.headless {
+        bail!("session {id} runs headless: it has no /usage screen to read (Claude's limits are those of its plan or API credit)");
+    }
     if !view.alive || !matches!(view.status, Status::Idle | Status::Background(_)) {
         bail!("session {id} is not waiting for a prompt ({}); Claude's usage screen can only be opened in one that is", view.status.label());
     }
@@ -119,7 +122,7 @@ pub fn read(ctx: &Ctx, id: &str, origin: &str) -> Result<Vec<Bar>> {
 
 /// A session of an account in which `/usage` can be opened now.
 pub fn session_for(ctx: &Ctx, account: &str) -> Option<String> {
-    registry::list(ctx, false).into_iter().find(|v| v.alive && v.meta.account == account && matches!(v.status, Status::Idle | Status::Background(_))).map(|v| v.meta.id)
+    registry::list(ctx, false).into_iter().find(|v| v.alive && !v.meta.headless && v.meta.account == account && matches!(v.status, Status::Idle | Status::Background(_))).map(|v| v.meta.id)
 }
 
 #[cfg(test)]

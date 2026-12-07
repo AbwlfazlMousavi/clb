@@ -24,10 +24,25 @@ pub struct NewSession<'a> {
     /// Whether flags that switch the permission prompts off may be used. Always in a terminal;
     /// from the page only after the person confirmed them; never from Telegram.
     pub allow_risky: bool,
+    /// Run Claude headless (`claude -p`, see `headless`). Also when the account is set to it, or
+    /// when `-p` / `--print` is among the flags.
+    pub headless: bool,
+    /// A first prompt for a headless session, sent as soon as it runs.
+    pub prompt: Option<&'a str>,
 }
 
-/// Flags clb never passes on: it sets `--settings` itself, and a session must stay interactive.
-const NEVER: &[&str] = &["--settings", "--setting-sources", "-p", "--print", "--bg", "--background"];
+/// Flags clb never passes on: it sets `--settings` itself, and a session runs in its own pane.
+/// (`-p` / `--print` make the session headless instead: see `print_flags`.)
+const NEVER: &[&str] = &["--settings", "--setting-sources", "--bg", "--background"];
+
+/// The flags that ask for Claude's headless mode.
+const PRINT: &[&str] = &["-p", "--print"];
+
+/// Whether the flags ask for a headless session, and the flags without that request.
+pub fn print_flags(args: &[String]) -> (bool, Vec<String>) {
+    let rest: Vec<String> = args.iter().filter(|a| !PRINT.contains(&flag_name(a))).cloned().collect();
+    (rest.len() != args.len(), rest)
+}
 
 /// Flags that switch off the permission prompts or load extra code. They are always refused from
 /// Telegram. On the Mac they are allowed: in a terminal as typed, on the page after a confirmation.
@@ -73,6 +88,9 @@ pub fn check_flags(args: &[String], restricted: bool) -> Result<()> {
         let name = flag_name(arg);
         if NEVER.contains(&name) {
             bail!("the flag {name} cannot be used with clb");
+        }
+        if crate::headless::MANAGED.contains(&name) {
+            bail!("the flag {name} cannot be used with clb: it sets that itself for a headless session");
         }
     }
     if restricted {
@@ -148,7 +166,7 @@ pub fn session_settings(exe: &str, session_dir: &Path, clb_home: &Path) -> Value
 }
 
 /// The full command line of a session.
-pub fn session_argv(ctx: &Ctx, config_dir: &str, id: &str, settings: &Path, name: Option<&str>, extra: &[String]) -> Vec<String> {
+pub fn session_argv(ctx: &Ctx, config_dir: &str, id: &str, settings: &Path, name: Option<&str>, extra: &[String], runner: Option<(&str, &Path)>) -> Vec<String> {
     let mut argv = vec!["/usr/bin/env".to_string()];
     for var in SCRUB {
         argv.push("-u".into());
@@ -158,12 +176,19 @@ pub fn session_argv(ctx: &Ctx, config_dir: &str, id: &str, settings: &Path, name
         argv.push(format!("CLAUDE_CONFIG_DIR={config_dir}"));
     }
     argv.push(format!("CLB_SESSION={id}"));
-    if ctx.cfg.scrollback {
+    if ctx.cfg.scrollback && runner.is_none() {
         // Claude's classic renderer: what it prints stays in the terminal's own scrollback (tmux
         // keeps it), instead of inside Claude's full-screen view where only Claude can scroll.
         argv.push("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1".into());
     }
+    // A headless session: clb's runner starts claude and talks to it (see `headless`).
+    if let Some((exe, dir)) = runner {
+        argv.extend([exe.to_string(), "headless".into(), "--dir".into(), dir.display().to_string(), "--".into()]);
+    }
     argv.push(ctx.cfg.claude_bin.clone());
+    if runner.is_some() {
+        argv.extend(crate::headless::claude_flags());
+    }
     // A resumed session keeps its own id; a new one gets a fresh one.
     if !has_flag(extra, &["--session-id", "-r", "--resume", "-c", "--continue"]) {
         argv.push("--session-id".into());
@@ -198,7 +223,16 @@ pub fn launch(ctx: &Ctx, req: NewSession) -> Result<SessionMeta> {
     if account.hidden {
         bail!("the account {} is hidden in clb; show it first (`clb accounts show {}`, or its switch under All accounts on the page or in the bot)", account.name, account.name);
     }
-    check_flags(req.claude_args, !req.allow_risky)?;
+    let (asked_print, claude_args) = print_flags(req.claude_args);
+    let headless = req.headless || account.headless || asked_print;
+    check_flags(&claude_args, !req.allow_risky)?;
+    let prompt = req.prompt.map(str::trim).filter(|p| !p.is_empty());
+    if headless && claude_args.iter().enumerate().any(|(i, a)| matches!(a.as_str(), "--resume" | "-r") && claude_args.get(i + 1).map_or(true, |v| v.starts_with('-'))) {
+        bail!("a headless session has no list of earlier conversations to pick from: give the conversation's id (--resume <id>) or use --continue");
+    }
+    if prompt.is_some() && !headless {
+        bail!("a first prompt is only for a headless session (--headless); send it to this one once it runs: clb send <id> …");
+    }
     let (cwd, saved_name) = resolve_dir(ctx, req.path)?;
     if !Path::new(&ctx.cfg.claude_bin).exists() {
         bail!("claude was not found at {} (set claude_bin in the config)", ctx.cfg.claude_bin);
@@ -224,7 +258,9 @@ pub fn launch(ctx: &Ctx, req: NewSession) -> Result<SessionMeta> {
         (_, Some(saved)) => saved,
         _ => cwd.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "root".to_string()),
     };
-    let argv = session_argv(ctx, &account.config_dir, &id, &settings_path, req.name.filter(|n| !n.trim().is_empty()), req.claude_args);
+    let exe_text = exe.display().to_string();
+    let runner = headless.then_some((exe_text.as_str(), dir.as_path()));
+    let argv = session_argv(ctx, &account.config_dir, &id, &settings_path, req.name.filter(|n| !n.trim().is_empty()), &claude_args, runner);
     let meta = SessionMeta {
         id: id.clone(),
         account: account.name.clone(),
@@ -234,9 +270,16 @@ pub fn launch(ctx: &Ctx, req: NewSession) -> Result<SessionMeta> {
         argv: argv.clone(),
         created_at: now_secs(),
         origin: req.origin.to_string(),
+        headless,
     };
     write_private(&dir.join("meta.json"), &serde_json::to_string_pretty(&meta)?)?;
-    journal::append(&dir, "clb", "Launched", json!({"origin": req.origin, "account": account.name, "cwd": meta.cwd}))?;
+    journal::append(&dir, "clb", "Launched", json!({"origin": req.origin, "account": account.name, "cwd": meta.cwd, "headless": headless}))?;
+    // The first prompt waits in the session's inbox; the runner takes it when it starts.
+    if let Some(prompt) = prompt {
+        let text = crate::input::sanitize(prompt);
+        crate::headless::post(&dir, json!({"prompt": [{"text": text}]}))?;
+        journal::append(&dir, "clb", "Send", json!({"origin": req.origin, "chars": text.chars().count(), "text": crate::util::truncate(&crate::snippets::redact(&ctx.paths.home, &text), 2000), "now": false}))?;
+    }
     // A name given at the start is the user's own name for the session; Claude gets it too (--name).
     if let Some(given) = req.name.map(str::trim).filter(|n| !n.is_empty()) {
         journal::append(&dir, "clb", "Name", json!({"name": given, "synced": true, "origin": req.origin}))?;
@@ -301,7 +344,8 @@ pub fn resume(ctx: &Ctx, id: &str, origin: &str, allow_risky: bool) -> Result<Se
     let name = (old.named_by == "you").then(|| old.name.clone());
     let meta = launch(
         ctx,
-        NewSession { account: &old.meta.account, path: &path, name: name.as_deref(), claude_args: &flags, origin, allow_risky },
+        // A headless session comes back headless: its account may pay for nothing else.
+        NewSession { account: &old.meta.account, path: &path, name: name.as_deref(), claude_args: &flags, origin, allow_risky, headless: old.meta.headless, prompt: None },
     )?;
     let dir = ctx.paths.session_dir(&meta.id);
     // Claude's own name is shown at once, before Claude has drawn its title again.
@@ -328,10 +372,14 @@ mod tests {
 
     #[test]
     fn flags_that_are_never_allowed() {
-        for bad in [&["--settings", "x.json"][..], &["-p"], &["--print"], &["--bg"], &["--settings=x"]] {
+        for bad in [&["--settings", "x.json"][..], &["--bg"], &["--settings=x"], &["--output-format", "json"], &["--input-format=text"]] {
             assert!(check_flags(&args(bad), false).is_err(), "{bad:?}");
             assert!(check_flags(&args(bad), true).is_err(), "{bad:?}");
         }
+        // `-p` asks for a headless session; it is taken out, not refused.
+        assert_eq!(print_flags(&args(&["-p", "--model", "haiku"])), (true, args(&["--model", "haiku"])));
+        assert_eq!(print_flags(&args(&["--print"])), (true, Vec::new()));
+        assert_eq!(print_flags(&args(&["--model", "opus"])), (false, args(&["--model", "opus"])));
         assert!(check_flags(&args(&["--model", "opus", "--permission-mode", "plan"]), false).is_ok());
     }
 

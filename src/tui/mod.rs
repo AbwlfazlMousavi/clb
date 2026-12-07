@@ -416,7 +416,7 @@ impl App {
             Mode::PathInput(account, mut typed) => match key.code {
                 KeyCode::Esc => {}
                 KeyCode::Enter => {
-                    let request = launch::NewSession { account: &account, path: &typed, name: None, claude_args: &[], origin: "local", allow_risky: true };
+                    let request = launch::NewSession { account: &account, path: &typed, name: None, claude_args: &[], origin: "local", allow_risky: true, headless: false, prompt: None };
                     match launch::launch(&self.ctx, request) {
                         Ok(meta) => {
                             self.message = format!("started {}", meta.tag());
