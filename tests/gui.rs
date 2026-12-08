@@ -1141,6 +1141,53 @@ fn groups_order_and_history_through_the_page() {
 }
 
 #[test]
+fn a_session_shown_on_the_page_fills_its_screen_box() {
+    let env = Env::new();
+    // Given back 0.7 s after the page last looked (45 s outside the tests).
+    let page = Page::start_with(&env, &[("CLB_PAGE_FIT_GRACE_MS", "700")]);
+    let id = page.ok("new", json!({"account": "main", "path": env.work_dir()}))["id"].as_str().unwrap().to_string();
+    page.wait_kind(&id, "idle");
+    let size = || -> String {
+        let panes = env.tmux(&["list-panes", "-a", "-F", "#{session_name} #{window_width}x#{window_height}"]);
+        panes.lines().find(|l| l.starts_with(&format!("clb-{id} "))).unwrap_or_default().split(' ').nth(1).unwrap_or_default().to_string()
+    };
+    assert_eq!(size(), "80x24", "the size in the config");
+    // A look without a box (the command line, the bot) changes nothing.
+    assert_eq!(page.ok("screen", json!({"id": id}))["size"], json!([80, 24]));
+    assert_eq!(size(), "80x24");
+    // The page's box: the terminal gets its width, as a Terminal window would; its rows in steps
+    // of four (33 → 36), so that a notice coming and going above the box changes nothing.
+    assert_eq!(page.ok("screen", json!({"id": id, "cols": 132, "rows": 33, "viewer": "tab-a"}))["size"], json!([132, 36]));
+    assert_eq!(size(), "132x36");
+    assert_eq!(page.ok("screen", json!({"id": id, "cols": 132, "rows": 34, "viewer": "tab-a"}))["size"], json!([132, 36]));
+    // A box lower than the config's rows: those rows stay (the box scrolls to the newest lines).
+    assert_eq!(page.ok("screen", json!({"id": id, "cols": 132, "rows": 12, "viewer": "tab-a"}))["size"], json!([132, 24]));
+    assert_eq!(size(), "132x24");
+    // Another tab showing it in another box waits for its turn: no resizing back and forth.
+    assert_eq!(page.ok("screen", json!({"id": id, "cols": 90, "rows": 20, "viewer": "tab-b"}))["size"], json!([132, 24]));
+    assert_eq!(size(), "132x24");
+    // Within bounds clb keeps a session usable in.
+    assert_eq!(page.ok("screen", json!({"id": id, "cols": 5, "rows": 9999, "viewer": "tab-a"}))["size"], json!([40, 200]));
+    assert_eq!(size(), "40x200");
+    page.ok("screen", json!({"id": id, "cols": 120, "rows": 30, "viewer": "tab-a"}));
+    // The page looks away: the session gets its own size back, the one the phone reads well.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while size() != "80x24" {
+        assert!(Instant::now() < deadline, "still {}", size());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // And when the page stops, every size it gave is given back.
+    page.ok("screen", json!({"id": id, "cols": 100, "rows": 25, "viewer": "tab-a"}));
+    assert_eq!(size(), "100x28");
+    page.ok("stop-page", json!({}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while size() != "80x24" {
+        assert!(Instant::now() < deadline, "still {} after the page stopped", size());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
 fn the_fable_limit_and_the_machines_in_the_pages_data() {
     let env = Env::new();
     let page = Page::start(&env);

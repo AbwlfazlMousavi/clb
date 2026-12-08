@@ -42,6 +42,9 @@ pub struct PaneInfo {
     pub alternate: bool,
     /// How many lines the terminal keeps from before what is on the screen.
     pub history: u32,
+    /// The size of its window, in characters (0 when tmux did not say).
+    pub width: u16,
+    pub height: u16,
     /// The terminal title the program set. Claude Code puts its own name for the session there.
     pub title: String,
 }
@@ -112,11 +115,12 @@ impl Tmux {
 
     /// Every pane of the private server, by session name. Empty when no server is running.
     pub fn panes(&self) -> HashMap<String, PaneInfo> {
-        let format = "#{session_name}\t#{pane_pid}\t#{pane_dead}\t#{pane_dead_status}\t#{session_attached}\t#{alternate_on}\t#{history_size}\t#{pane_title}";
+        // The title last: it may hold anything, tabs too.
+        let format = "#{session_name}\t#{pane_pid}\t#{pane_dead}\t#{pane_dead_status}\t#{session_attached}\t#{alternate_on}\t#{history_size}\t#{window_width}\t#{window_height}\t#{pane_title}";
         let mut found = HashMap::new();
         let Ok(out) = self.run(&["list-panes", "-a", "-F", format]) else { return found };
         for line in out.lines() {
-            let f: Vec<&str> = line.splitn(8, '\t').collect();
+            let f: Vec<&str> = line.splitn(10, '\t').collect();
             if f.len() < 6 {
                 continue;
             }
@@ -129,7 +133,9 @@ impl Tmux {
                     attached: f[4].parse::<u32>().unwrap_or(0) > 0,
                     alternate: f[5] == "1",
                     history: f.get(6).and_then(|n| n.parse().ok()).unwrap_or(0),
-                    title: f.get(7).unwrap_or(&"").to_string(),
+                    width: f.get(7).and_then(|n| n.parse().ok()).unwrap_or(0),
+                    height: f.get(8).and_then(|n| n.parse().ok()).unwrap_or(0),
+                    title: f.get(9).unwrap_or(&"").to_string(),
                 },
             );
         }

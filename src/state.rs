@@ -494,7 +494,7 @@ mod tests {
         Event { ts: 1, src: src.into(), event: event.into(), payload }
     }
     fn live() -> PaneInfo {
-        PaneInfo { pid: 77, dead: false, dead_status: None, attached: false, alternate: false, history: 0, title: String::new() }
+        PaneInfo { pid: 77, dead: false, dead_status: None, attached: false, alternate: false, history: 0, width: 80, height: 24, title: String::new() }
     }
     fn status(events: &[Event]) -> Status {
         derive(&meta(), events, Some(&live()), 1001).status
@@ -601,7 +601,7 @@ mod tests {
         assert_eq!(gone.status, Status::Exited);
         assert!(!gone.alive);
 
-        let dead = PaneInfo { pid: 77, dead: true, dead_status: Some(1), attached: false, alternate: false, history: 0, title: String::new() };
+        let dead = PaneInfo { pid: 77, dead: true, dead_status: Some(1), attached: false, alternate: false, history: 0, width: 80, height: 24, title: String::new() };
         let failed = derive(&meta(), &events, Some(&dead), 1001);
         assert_eq!(failed.status, Status::Error("claude exited with status 1".into()));
         assert!(!failed.alive);

@@ -1244,6 +1244,27 @@
   }
 
   let screenBusy = false;
+  // The screen box in characters: the session's terminal is given that size while it is shown
+  // here, as in a Terminal window, so that Claude's screen fills the box. (A tab that is not
+  // looked at asks for nothing; the session gets its own size back a while later.)
+  const viewer = Math.random().toString(36).slice(2, 10);
+  let measureCanvas = null;
+  function boxSize() {
+    const pre = $('screen');
+    if (document.hidden || pre.hidden || !pre.clientWidth) return null;
+    const style = getComputedStyle(pre);
+    measureCanvas = measureCanvas || document.createElement('canvas');
+    const pen = measureCanvas.getContext('2d');
+    pen.font = style.font;
+    const char = pen.measureText('M'.repeat(100)).width / 100;
+    const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.35;
+    if (!char || !line) return null;
+    const across = pre.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const down = pre.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    // One column less: a line that just fits never makes the box scroll sideways.
+    return { cols: Math.floor(across / char) - 1, rows: Math.floor(down / line) };
+  }
+
   async function refreshScreen() {
     const id = view.selected;
     if (!id || view.tab !== 'screen' || view.stopped || screenBusy) return;
@@ -1251,12 +1272,14 @@
     if (s && s.kind === 'ended') return;
     screenBusy = true;
     try {
-      const data = await api('screen', { id, history: view.history });
+      const size = boxSize();
+      const data = await api('screen', Object.assign({ id, history: view.history, viewer }, size || {}));
       if (id !== view.selected) return;
       // A look that was already on its way when a question was answered still shows that question.
       if (view.answered && data.bind === view.answered.bind && Date.now() < view.answered.until) data.dialog = null;
       view.screen = data;
       const pre = $('screen');
+      if (data.size) pre.dataset.size = data.size.join('x');
       const text = data.on_screen ? (data.text || '') : 'This session has ended.';
       const before = pre.scrollHeight;
       if (pre.textContent !== text) pre.textContent = text;

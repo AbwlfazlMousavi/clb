@@ -63,7 +63,8 @@ try {
 
   // 1. Without the key the page shows only the instruction.
   await send('Page.navigate', { url: link.split('#')[0] });
-  await until(`!document.getElementById('gate').hidden && document.body.classList.contains('gated')`, 'without its link the page only says how to open it');
+  // (Until the page has loaded, the tab still shows about:blank, which has no #gate.)
+  await until(`!!document.getElementById('gate') && !document.getElementById('gate').hidden && document.body.classList.contains('gated')`, 'without its link the page only says how to open it');
   await shot('0-no-key');
 
   // 2. The link opened in the same tab that showed the instruction (only the part after "#" changes).
@@ -651,6 +652,10 @@ try {
 
   // A dot of each state sits on the same line as the others (an error's dot too).
   check(await js(`(() => { const box = document.querySelector('#workspaces .workspace .dots'); const one = (state) => { const d = document.createElement('span'); d.className = 'dot ' + state; box.append(d); return d; }; const idle = one('idle'); const bad = one('error'); const busy = one('working'); const tops = [idle, bad, busy].map(d => Math.round(d.getBoundingClientRect().top)); const ok = tops[0] === tops[1] && tops[1] === tops[2] && getComputedStyle(bad).marginTop === '0px'; [idle, bad, busy].forEach(d => d.remove()); return ok; })()`), 'an error\'s dot is in line with the other dots');
+
+  // The session's terminal is sized to the screen box, so that Claude's screen fills it.
+  await until(`(() => { const [c, r] = (document.getElementById('screen').dataset.size || '').split('x').map(Number); return c > 100 && r >= 10; })()`, 'the session\'s terminal is given the size of the screen box');
+  check(await js(`(() => { const pre = document.getElementById('screen'); const [c, r] = pre.dataset.size.split('x').map(Number); const style = getComputedStyle(pre); const pen = document.createElement('canvas').getContext('2d'); pen.font = style.font; const char = pen.measureText('M'.repeat(100)).width / 100; const across = pre.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight); const down = pre.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom); return c * char <= across && across - c * char < 2 * char + 1 && r >= Math.floor(down / parseFloat(style.lineHeight)); })()`), 'it fills the box: as many columns as fit, and at least as many rows', await js(`document.getElementById('screen').dataset.size`));
 
   // ↑ and ↓ in the message box: what was sent to this session before, newest first, as in a terminal.
   await sendPrompt('first prompt');

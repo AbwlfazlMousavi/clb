@@ -443,6 +443,13 @@ asking only for the account and a name. "Closed sessions" is folded until you op
 stays as you leave it (kept in `~/.clb/ui.json`, with the keyboard setting); Resume and Forget
 show under a closed session once you click it.
 
+**The screen fills its box.** While the page shows a session, the session's terminal gets the
+width of the screen box, as in a Terminal window, so Claude's screen fills it (and at least the
+config's rows, more on a tall window). When the page
+moves to another session or is closed, the session gets back the size from the config (`cols`,
+`rows`: the size the phone reads well) about 45 seconds later. A Terminal window attached to the
+session keeps its own size.
+
 **Your own order.** Drag a running session's card up or down the list to give it another place
 (on a touch screen: hold it a moment, then drag; Esc while dragging puts it back), or press
 Alt+↑ / Alt+↓ on a card. The order is kept, also for a session you resume.

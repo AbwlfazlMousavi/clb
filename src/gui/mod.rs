@@ -19,7 +19,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const INDEX: &str = include_str!("index.html");
@@ -32,6 +32,15 @@ pub const SESSION: &str = "clb-gui";
 /// The largest request body that is read (a long prompt fits many times over).
 const MAX_BODY: usize = 256 * 1024;
 const WORKERS: usize = 4;
+/// The page's screen box, in characters: a session it shows is given this size, within these bounds.
+const FIT_COLS: (u64, u64) = (40, 400);
+const FIT_ROWS: (u64, u64) = (10, 200);
+/// How long after the page last looked a session gets its own size back (`cols` and `rows` in the
+/// config: the size the phone reads well). `CLB_PAGE_FIT_GRACE_MS` changes it, for the tests.
+const FIT_GRACE: Duration = Duration::from_secs(45);
+/// Another tab of the page that shows the same session, in a box of another size, waits this long
+/// for its turn, so that two tabs do not resize the session back and forth.
+const FIT_OTHER_TAB: Duration = Duration::from_secs(3);
 /// Only this page's own files may load or run; nothing from anywhere else.
 const CONTENT_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -80,6 +89,17 @@ struct App {
     hardware: Arc<Mutex<Vec<crate::hardware::Machine>>>,
     /// When the config file was last read: one changed elsewhere (`clb accounts hide`, the bot) is read again.
     config_seen: Mutex<Option<std::time::SystemTime>>,
+    /// The sessions sized to the page's screen box (by tmux name), and when the page last looked.
+    fitted: Mutex<std::collections::HashMap<String, Fitted>>,
+    fit_grace: Duration,
+}
+
+/// A session whose terminal the page sized to its screen box, as a Terminal window would.
+struct Fitted {
+    /// The tab of the page that asked (each tab names itself).
+    viewer: String,
+    size: (u16, u16),
+    seen: Instant,
 }
 
 impl App {
@@ -321,7 +341,19 @@ fn serve(ctx: Ctx, port: u16, open: bool) -> Result<i32> {
         pairing: Arc::new(Mutex::new(Pairing::Idle)),
         pair_cancel: Arc::new(AtomicBool::new(false)),
         hardware: Arc::new(Mutex::new(Vec::new())),
+        fitted: Mutex::new(std::collections::HashMap::new()),
+        fit_grace: std::env::var("CLB_PAGE_FIT_GRACE_MS").ok().and_then(|ms| ms.parse().ok()).map_or(FIT_GRACE, Duration::from_millis),
     });
+    // A session the page no longer shows gets its own size back.
+    {
+        let (app, stop) = (app.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                give_back(&app, false);
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+    }
     // This Mac every 5 seconds; the second machine (one short ssh command) every 20.
     {
         let (app, stop) = (app.clone(), stop.clone());
@@ -361,8 +393,9 @@ fn serve(ctx: Ctx, port: u16, open: bool) -> Result<i32> {
     for worker in workers {
         let _ = worker.join();
     }
-    // A pairing that is still waiting ends with the page.
+    // A pairing that is still waiting ends with the page, and so does every fitted size.
     app.pair_cancel.store(true, Ordering::Relaxed);
+    give_back(&app, true);
     let _ = std::fs::remove_file(&info);
     println!("the page is no longer served");
     Ok(0)
@@ -1051,7 +1084,18 @@ fn screen_of(app: &App, body: &Value) -> Answer {
     let name = view.meta.tmux_name();
     let on_screen = ctx.tmux().has_session(&name);
     // `clb screen --history N`: that many lines from before what is on the screen now.
-    let pane = ctx.tmux().panes().get(&name).cloned();
+    let mut pane = ctx.tmux().panes().get(&name).cloned();
+    // The page says how many characters its screen box holds: the session's terminal gets that
+    // width while the page shows it, as in a Terminal window. Rows: never fewer than the config's
+    // (the box scrolls to the newest lines, as it always did), and more only in steps of four, so
+    // that a notice or a row of buttons that comes and goes above the box resizes nothing.
+    let wanted = box_size(body).map(|(cols, rows)| (cols, rows.div_ceil(4).saturating_mul(4).max(ctx.cfg.rows).min(FIT_ROWS.1 as u16)));
+    if let (Some(found), Some(size)) = (pane.as_mut(), wanted) {
+        if fit(app, &ctx, &name, found, body.get("viewer").and_then(Value::as_str).unwrap_or(""), size) {
+            found.width = size.0;
+            found.height = size.1;
+        }
+    }
     let kept = pane.as_ref().map_or(0, |p| p.history);
     let history = (body.get("history").and_then(Value::as_u64).unwrap_or(0).min(20000) as u32).min(kept);
     let text = match (on_screen, history) {
@@ -1072,6 +1116,8 @@ fn screen_of(app: &App, body: &Value) -> Answer {
         // keeps the conversation inside Claude: there it is scrolled with Claude's own keys.
         "history_size": kept,
         "fullscreen": pane.as_ref().map_or(false, |p| p.alternate && !p.dead),
+        // The terminal's size now, in characters.
+        "size": pane.as_ref().map(|p| json!([p.width, p.height])),
         // `clb suggest`: the next prompt Claude suggests, when it shows one.
         "suggestion": screen::suggested(&ctx, &view),
         // The choices of an open dialog, as the CLI draws them, and whether one takes typed text.
@@ -1095,6 +1141,59 @@ fn screen_of(app: &App, body: &Value) -> Answer {
         "mode": control::mode_on_screen(&text).or_else(|| view.permission_mode.clone()),
         "model": view.model,
     }))
+}
+
+/// The page's screen box in characters (`cols`, `rows`), within the bounds clb gives a session.
+fn box_size(body: &Value) -> Option<(u16, u16)> {
+    let n = |key: &str| body.get(key).and_then(Value::as_u64);
+    let (cols, rows) = (n("cols")?, n("rows")?);
+    Some((cols.clamp(FIT_COLS.0, FIT_COLS.1) as u16, rows.clamp(FIT_ROWS.0, FIT_ROWS.1) as u16))
+}
+
+/// Give a session the size of the page's screen box. Not while a Terminal window is attached
+/// (that window's size counts), and not while another tab of the page shows it in a box of
+/// another size. Returns whether it was resized.
+fn fit(app: &App, ctx: &Ctx, name: &str, pane: &crate::tmux::PaneInfo, viewer: &str, size: (u16, u16)) -> bool {
+    let now = Instant::now();
+    {
+        let mut fitted = app.fitted.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(other) = fitted.get(name) {
+            if other.viewer != viewer && other.size != size && now.duration_since(other.seen) < FIT_OTHER_TAB {
+                return false;
+            }
+        }
+        fitted.insert(name.to_string(), Fitted { viewer: viewer.to_string(), size, seen: now });
+    }
+    if pane.attached || pane.dead || (pane.width, pane.height) == size {
+        return false;
+    }
+    ctx.tmux().resize(name, size.0, size.1).is_ok()
+}
+
+/// The sessions the page has not looked at for a while (with `all`: every one) get their own
+/// size back, unless a Terminal window is attached to them.
+fn give_back(app: &App, all: bool) {
+    let gone: Vec<String> = {
+        let mut fitted = app.fitted.lock().unwrap_or_else(|p| p.into_inner());
+        let names: Vec<String> = fitted.iter().filter(|(_, f)| all || f.seen.elapsed() >= app.fit_grace).map(|(name, _)| name.clone()).collect();
+        for name in &names {
+            fitted.remove(name);
+        }
+        names
+    };
+    if gone.is_empty() {
+        return;
+    }
+    let ctx = app.ctx();
+    let tmux = ctx.tmux();
+    let panes = tmux.panes();
+    for name in gone {
+        if let Some(pane) = panes.get(&name).filter(|p| !p.attached && !p.dead) {
+            if (pane.width, pane.height) != (ctx.cfg.cols, ctx.cfg.rows) {
+                let _ = tmux.resize(&name, ctx.cfg.cols, ctx.cfg.rows);
+            }
+        }
+    }
 }
 
 /// The files a message from the page names: each mark in its text (`[Image #1]`, `[File #2 a.pdf]`)
