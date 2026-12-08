@@ -10,6 +10,9 @@ use std::path::Path;
 pub struct Window {
     pub pct: f64,
     pub resets_at: u64,
+    /// When this number last changed (epoch seconds; 0 when nobody said): of two readings of the
+    /// same limit, the newer one counts (see `limits::with_screen`).
+    pub changed: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -43,9 +46,10 @@ pub fn merge(entries: &[Value], now: u64) -> Usage {
             if resets_at <= now as f64 {
                 continue;
             }
-            let rank = (num(window.get("changed")).unwrap_or(0.0), pct);
+            let changed = num(window.get("changed")).unwrap_or(0.0);
+            let rank = (changed, pct);
             if best[i].as_ref().map_or(true, |(r, _)| rank > *r) {
-                best[i] = Some((rank, Window { pct, resets_at: resets_at as u64 }));
+                best[i] = Some((rank, Window { pct, resets_at: resets_at as u64, changed: changed.max(0.0) as u64 }));
             }
         }
     }
@@ -127,8 +131,8 @@ mod tests {
             json!("not an object"),
         ];
         let u = merge(&entries, now);
-        assert_eq!(u.five_hour, Some(Window { pct: 32.4, resets_at: now + 600 }));
-        assert_eq!(u.seven_day, Some(Window { pct: 40.0, resets_at: now + 90000 }));
+        assert_eq!(u.five_hour, Some(Window { pct: 32.4, resets_at: now + 600, changed: now - 60 }));
+        assert_eq!(u.seven_day, Some(Window { pct: 40.0, resets_at: now + 90000, changed: now - 3000 }));
         assert_eq!(u.seen, now - 5);
         assert_eq!(u.line(now), "5h 32% (resets in 10m) · 7d 40% (resets in 1d 1h) · seen 5s ago");
         assert_eq!(u.short(), "5h 32% · 7d 40%");
@@ -156,7 +160,7 @@ mod tests {
         std::fs::write(folder.join("note.txt"), "x").unwrap();
         let u = read(dir.path(), "claude", 1000);
         assert_eq!(u.five_hour, None);
-        assert_eq!(u.seven_day, Some(Window { pct: 7.0, resets_at: 5000 }));
+        assert_eq!(u.seven_day, Some(Window { pct: 7.0, resets_at: 5000, changed: 900 }));
         assert_eq!(u.short(), "5h – · 7d 7%");
     }
 }

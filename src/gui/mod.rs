@@ -136,7 +136,7 @@ pub const PARITY: &[(&str, &[&str])] = &[
     // (finding the accounts on this Mac) is "Look for new accounts".
     ("init", &["accounts-rescan"]),
     ("doctor", &["doctor"]),
-    ("accounts", &["state", "doctor", "accounts-rescan", "accounts-all", "account-add", "account-login", "account-show"]),
+    ("accounts", &["state", "doctor", "accounts-rescan", "accounts-all", "account-add", "account-login", "account-show", "account-credit"]),
     ("new", &["new", "attach"]),
     ("ls", &["state", "others"]),
     ("ws", &["state", "ws-group", "ws-ungroup", "ws-rename", "ws-drop"]),
@@ -602,11 +602,28 @@ fn api(app: &App, name: &str, body: &Value) -> Answer {
         // that waits for a prompt.
         "usage-read" => {
             let account = body.get("account").and_then(Value::as_str).unwrap_or("");
+            // An account that pays per use: Claude's screen has no limits for it, only what one
+            // session cost. What all its sessions spent, and what is left of its credit.
+            if ctx.cfg.accounts.iter().any(|a| a.name == account && a.headless) {
+                return Ok(json!({"spent": spent_json(&crate::credit::spent(ctx, account), now_secs())}));
+            }
             let Some(id) = crate::limits::session_for(ctx, account) else {
                 return Err((409, json!({"error": format!("no session of {account} is waiting for a prompt; Claude's usage screen can only be opened in one that is")})));
             };
             let bars = crate::limits::read(ctx, &id, "gui").map_err(|e| fail(400, e))?;
             Ok(json!({"id": id, "bars": bars}))
+        }
+        // `clb accounts credit`: what the Console shows left of an API account's credit (or off).
+        "account-credit" => {
+            let account = body.get("account").and_then(Value::as_str).unwrap_or("");
+            let account = ctx.account(account).map_err(|e| fail(400, e))?.name.clone();
+            let usd = match body.get("usd") {
+                Some(Value::Number(n)) => Some(n.as_f64().unwrap_or(-1.0)),
+                Some(Value::String(text)) => crate::credit::parse_amount(text).map_err(|e| fail(400, e))?,
+                _ => None,
+            };
+            crate::credit::set_credit(ctx, &account, usd).map_err(|e| fail(400, e))?;
+            Ok(json!({"spent": spent_json(&crate::credit::spent(ctx, &account), now_secs())}))
         }
         // `clb choose`: a choice of the open dialog by its place, for the screen it was shown on.
         "choose" => {
@@ -932,6 +949,19 @@ fn kind(status: &Status) -> &'static str {
     }
 }
 
+/// What an API account spent and has left, for the page.
+fn spent_json(spent: &crate::credit::Spent, now: u64) -> Value {
+    json!({
+        "total": spent.total,
+        "sessions": spent.sessions,
+        "credit": spent.credit.as_ref().map(|c| c.usd),
+        "credit_ago": spent.credit.as_ref().map(|c| fmt_dur(now.saturating_sub(c.set_at))),
+        "since_credit": spent.since_credit,
+        "left": spent.left(),
+        "line": spent.line(),
+    })
+}
+
 fn state(app: &App) -> Value {
     // A pairing that just finished changed the config; so may `clb accounts` or the bot.
     if matches!(app.pairing(), Pairing::Done { .. }) && app.ctx().cfg.telegram.chat_id == 0 {
@@ -955,8 +985,10 @@ fn state(app: &App) -> Value {
     let spaces = crate::workspace::named(&views, &folders::load(ctx), &layout);
     let saved_folders = folders::load(ctx);
     let now = now_secs();
-    let window = |w: &Option<usage::Window>| match w {
-        Some(w) => json!({"pct": w.pct, "resets_in": fmt_dur(w.resets_at.saturating_sub(now))}),
+    // `from_screen`: the number was read off Claude's /usage screen (the ⟳ on the card), being
+    // newer than what the status line last reported.
+    let window = |w: &Option<usage::Window>, from_screen: bool| match w {
+        Some(w) => json!({"pct": w.pct, "resets_in": fmt_dur(w.resets_at.saturating_sub(now)), "from_screen": from_screen, "read_ago": fmt_dur(now.saturating_sub(w.changed))}),
         None => Value::Null,
     };
     let limits = crate::limits::load(ctx);
@@ -967,22 +999,28 @@ fn state(app: &App) -> Value {
         .accounts
         .iter()
         .map(|a| {
-            let u = usage::read(Path::new(&ctx.cfg.usage_dir), &a.usage_key, now);
+            let read = limits.get(&a.name);
+            let (u, from) = crate::limits::with_screen(usage::read(Path::new(&ctx.cfg.usage_dir), &a.usage_key, now), read, now);
             json!({
                 "name": a.name,
                 "hidden": a.hidden,
-                "five_hour": window(&u.five_hour),
-                "seven_day": window(&u.seven_day),
+                "five_hour": window(&u.five_hour, from.five_hour),
+                "seven_day": window(&u.seven_day, from.seven_day),
                 "seen_ago": if u.seen == 0 { Value::Null } else { json!(fmt_dur(now.saturating_sub(u.seen))) },
                 "short": u.short(),
                 "sessions": views.iter().filter(|v| v.alive && v.meta.account == a.name).count(),
+                // An account that pays per use (run headless): what it spent, and its credit.
+                "api": a.headless,
+                "spent": if a.headless { spent_json(&crate::credit::spent_of(ctx, &a.name, &views), now) } else { Value::Null },
                 // What was last read off Claude's /usage screen: the Fable models' own weekly limit.
                 "fable": limits.get(&a.name).and_then(|read| crate::limits::fable(&read.bars).map(|bar| {
                     // How long until it starts afresh: the same moment as the whole week's limit when
                     // Claude's screen said so (that one is known to the second), else its own words.
+                    // Its own moment when Claude's words could be read as one (as "6d 5h").
                     let same_week = crate::limits::week(&read.bars).map_or(false, |week| week.resets == bar.resets);
-                    let resets_in = match (&u.seven_day, same_week) {
-                        (Some(week), true) => fmt_dur(week.resets_at.saturating_sub(now)),
+                    let resets_in = match (bar.resets_at.filter(|&at| at > now), &u.seven_day, same_week) {
+                        (Some(at), _, _) => fmt_dur(at - now),
+                        (None, Some(week), true) => fmt_dur(week.resets_at.saturating_sub(now)),
                         _ => crate::limits::short_reset(&bar.resets),
                     };
                     json!({"pct": bar.pct, "label": bar.label, "resets": bar.resets, "resets_in": resets_in, "read_ago": fmt_dur(now.saturating_sub(read.read_at))})

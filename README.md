@@ -95,6 +95,7 @@ clb ls --others                       # also Claude sessions not started by clb 
 clb ws                                # the workspaces: one per folder that sessions run in
 clb hw                                # how busy this Mac (and a second machine) is: CPU, memory, GPU
 clb usage <id>                        # read Claude's own /usage screen (the Fable weekly limit is only there)
+clb usage api                         # an API account: what its sessions spent, and its credit left
 clb ls -w shop                        # only the sessions of the workspace `shop`
 clb ws group review <id> <id>         # put sessions into a group of your own, `review`
 clb attach <id>                       # the real screen; F12 or Ctrl+\ leaves it running
@@ -185,7 +186,16 @@ hook reports (the list of models, the question about a new folder): clb sees tho
   carries it. So it is read from that screen on request: `clb usage <id>`, or the small **⟳** on
   an account's card. clb opens `/usage` in a session of that account that waits for a prompt, reads
   the bars, and closes it with Esc. What was read is kept per account in `~/.clb/limits.json` and
-  shown as a third ring, with how long ago it was read. It is never read by itself.
+  shown as a third ring, with how long ago it was read and how long until it starts afresh. It is
+  never read by itself. The same screen shows the 5-hour and the weekly limit: for each, the newer
+  of the two readings (the status line's or the screen's) is the one shown everywhere.
+- **API accounts.** An account that pays per use (an API key, also one given through
+  `apiKeyHelper`, or a Console login; run headless) has no limits: Claude's `/usage` shows only
+  what the session it is opened in has cost. So its card shows what all its sessions spent, as
+  Claude reported it after each turn (forgotten sessions still count), and what is left of its
+  credit: Claude Code is not told the balance, so say what the Console shows (`clb accounts credit
+  <name> 87.50`, or **$** on the card) and clb counts down from it. **⟳** counts again;
+  `clb usage <name>` says the same. Kept in `~/.clb/credit.json`.
 - **Machines.** `clb hw` and the page's top line show how busy this Mac is: CPU (the load against
   the number of threads), memory and GPU, read with `sysctl`, `vm_stat` and `ioreg`. A second
   machine (a build server, a shared dev PC) is shown next to it when `remote_host` in the config
@@ -304,6 +314,7 @@ session on such an account fails with "Credit balance is too low". clb runs thos
 clb new -a api -p work --headless --prompt 'fix the failing test'
 clb new -a api -p work -- -p --model sonnet     # -p after -- asks for the same
 clb accounts headless api on                    # every new session of `api` is headless
+clb accounts credit api 87.50                   # what the Console shows left: clb counts down from it
 ```
 
 A headless session is a session like the others: it is listed, has a card on the page and in the
@@ -413,7 +424,8 @@ without its place there):
 | `clb ws`, `clb ls -w` | the workspace switch above the session list |
 | `clb ws group / ungroup / rename / drop` | **+ Group** and **✎** in the switch; drag a card onto a group, or **Workspace** next to the session's folder |
 | `clb hw` | the two machines in the top line: three bars each for CPU, memory and GPU |
-| `clb usage` | **⟳** on an account's card; the Fable limit then shows as a third ring |
+| `clb usage` | **⟳** on an account's card; the Fable limit then shows as a third ring (an API account: what it spent) |
+| `clb accounts credit` | **$** on an API account's card |
 | `clb new` with `--name`, flags after `--`, `--attach` | **New session**, with "Also open it in a Terminal window" |
 | `clb attach` | **Open in Terminal**: the real screen in a Terminal window |
 | `clb send`, `clb send --force`, `clb send --now` | the text box, **Send anyway**, **Send now** while the session is busy (also Ctrl+Enter / ⌘+Enter); files and pictures dropped, pasted or attached into it |

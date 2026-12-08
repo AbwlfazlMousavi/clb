@@ -11,7 +11,7 @@ use crate::keys::Key;
 use crate::state::{SessionView, Status};
 use crate::util::{now_secs, one_line, short_path};
 use crate::workspace::{self, Workspace};
-use crate::{accounts, agents, close, control, dialog, hints, input, launch, naming, registry, screen, shell, usage};
+use crate::{accounts, agents, close, control, dialog, hints, input, launch, naming, registry, screen, shell};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -1490,7 +1490,7 @@ impl Bot {
             .accounts
             .iter()
             .find(|a| a.name == v.meta.account)
-            .map(|a| usage::read(Path::new(&self.ctx.cfg.usage_dir), &a.usage_key, now).line(now))
+            .map(|a| crate::limits::usage_of(&self.ctx, a, now).line(now))
             .unwrap_or_default();
         let mut text = format!(
             "<b>{}</b>{} · {}\n<code>{}</code>\n{}\n",
@@ -1546,12 +1546,15 @@ impl Bot {
             text.push_str("\nNo account is shown in clb. <i>All accounts</i> lists every one on the Mac.\n");
         }
         for a in self.ctx.cfg.shown() {
-            let u = usage::read(Path::new(&self.ctx.cfg.usage_dir), &a.usage_key, now);
+            let u = crate::limits::usage_of(&self.ctx, a, now);
             let n = views.iter().filter(|v| v.meta.account == a.name).count();
-            text.push_str(&format!("\n<b>{}</b> · {n} session(s)\n{}\n", escape(&a.name), escape(&u.line(now))));
+            // An account that pays per use: what it spent, and what is left of its credit.
+            let numbers = if a.headless && u.five_hour.is_none() && u.seven_day.is_none() { crate::credit::spent(&self.ctx, &a.name).line() } else { u.line(now) };
+            text.push_str(&format!("\n<b>{}</b> · {n} session(s)\n{}\n", escape(&a.name), escape(&numbers)));
             // The Fable models' own weekly limit, as last read off Claude's /usage screen.
             if let Some((read, bar)) = limits.get(&a.name).and_then(|read| crate::limits::fable(&read.bars).map(|bar| (read, bar))) {
-                text.push_str(&format!("Fable week {:.0}% · read {} ago\n", bar.pct, crate::util::fmt_dur(now.saturating_sub(read.read_at))));
+                let resets = bar.resets_at.filter(|&at| at > now).map(|at| format!(" · resets in {}", crate::util::fmt_dur(at - now))).unwrap_or_default();
+                text.push_str(&format!("Fable week {:.0}%{resets} · read {} ago\n", bar.pct, crate::util::fmt_dur(now.saturating_sub(read.read_at))));
             }
         }
         let hidden = self.ctx.cfg.accounts.iter().filter(|a| a.hidden).count();
@@ -1927,7 +1930,7 @@ impl Bot {
         // accounts are not offered.
         self.pickable = self.ctx.cfg.shown().map(|a| a.name.clone()).collect();
         for (i, a) in self.ctx.cfg.shown().enumerate() {
-            let u = usage::read(Path::new(&self.ctx.cfg.usage_dir), &a.usage_key, now);
+            let u = crate::limits::usage_of(&self.ctx, a, now);
             rows.push(vec![(format!("{} — {}", a.name, u.short()), data("na", "", 0, &i.to_string()))]);
         }
         if self.pickable.is_empty() {

@@ -3,7 +3,7 @@ use crate::keys::Key;
 use crate::paths::Paths;
 use crate::state::SessionView;
 use crate::util::{fmt_dur, home_dir, now_secs, one_line, short_path, sleep_ms};
-use crate::{accounts, agents, close, control, daemon, doctor, folders, gui, headless, hints, hook, input, launch, naming, registry, screen, tui, usage};
+use crate::{accounts, agents, close, control, daemon, doctor, folders, gui, headless, hints, hook, input, launch, naming, registry, screen, tui};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
 use std::io::Read;
@@ -86,6 +86,8 @@ Examples:
   clb accounts show claude5            show it again (also one clb does not have yet, from --all)
   clb accounts headless api on         start every session of `api` headless (claude -p): for a
                                        plan that pays only for that, such as an API credit
+  clb accounts credit api 87.50        what the Console shows left of api's credit: clb counts
+                                       down from it with what its sessions spend (off: forget it)
   clb accounts --rescan                add the logged-in accounts found since `clb init`
 
 A new command is written between the lines `# >>> clb accounts >>>` and `# <<< clb accounts <<<`
@@ -229,8 +231,14 @@ Examples:
 Claude reports the 5-hour and the 7-day limit to its status line; `clb accounts` shows those.
 The limit for the Fable models alone is only on Claude's own /usage screen. This command opens
 /usage in the session, reads the bars, and closes it again with Esc. It needs a session that
-waits for a prompt. What was read is kept for the session's account (with the time), and the
-page shows it as a third ring on that account's card.";
+waits for a prompt. What was read is kept for the session's account (with the time): the page
+shows the Fable limit as a third ring on that account's card, and the 5-hour and weekly numbers
+where they are newer than what the status line last said.
+
+An account that pays per use (an API key or a Console login, run headless) has no limits on
+that screen, only what one session cost. For such an account (or one of its sessions) this
+command says what all its sessions spent, as Claude reported it after each turn, and what is
+left of its credit when `clb accounts credit` was told what the Console showed.";
 
 const HW_HELP: &str = "\
 Examples:
@@ -649,6 +657,13 @@ enum AccountCmd {
         /// on or off (nothing: say how it is now)
         state: Option<String>,
     },
+    /// What an API account spent in clb, and what is left of its credit (say what the Console shows)
+    Credit {
+        /// The account (a name from `clb accounts`)
+        name: String,
+        /// Dollars left now, as the Console shows it (87.50), or off (nothing: say how it is now)
+        amount: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -751,7 +766,7 @@ fn run(cli: Cli) -> Result<i32> {
             };
             let now = now_secs();
             for a in ctx.cfg.shown() {
-                let u = usage::read(Path::new(&ctx.cfg.usage_dir), &a.usage_key, now);
+                let u = crate::limits::usage_of(&ctx, a, now);
                 let login = if check {
                     match accounts::logged_in(&ctx.cfg, a) {
                         Some(true) => "  logged in",
@@ -762,7 +777,9 @@ fn run(cli: Cli) -> Result<i32> {
                     ""
                 };
                 let kind = if a.headless { "  headless" } else { "" };
-                println!("{:<10} {}{}{}", a.name, u.line(now), login, kind);
+                // An account that pays per use: what it spent (and has left), not limits.
+                let numbers = if a.headless && u.five_hour.is_none() && u.seven_day.is_none() { crate::credit::spent(&ctx, &a.name).line() } else { u.line(now) };
+                println!("{:<10} {}{}{}", a.name, numbers, login, kind);
             }
             if ctx.cfg.shown().next().is_none() {
                 println!("no accounts are shown in clb (`clb accounts --all` lists every account on this Mac)");
@@ -797,7 +814,20 @@ fn run(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Cmd::Usage { id } => {
-            let id = registry::resolve(&ctx, &id)?;
+            // An account by name, or a session of one, that pays per use: what it spent.
+            let api = ctx.cfg.accounts.iter().find(|a| a.name == id && a.headless).map(|a| a.name.clone());
+            let id = match api {
+                Some(account) => {
+                    println!("{account}: {}", crate::credit::spent(&ctx, &account).line());
+                    return Ok(0);
+                }
+                None => registry::resolve(&ctx, &id)?,
+            };
+            let view = registry::get(&ctx, &id)?;
+            if view.meta.headless {
+                println!("{}: {}", view.meta.account, crate::credit::spent(&ctx, &view.meta.account).line());
+                return Ok(0);
+            }
             for bar in crate::limits::read(&ctx, &id, "local")? {
                 println!("{:<28} {:>3.0}%   {}", bar.label, bar.pct, bar.resets);
             }
@@ -1320,6 +1350,23 @@ fn accounts_command(ctx: &Ctx, action: AccountCmd) -> Result<i32> {
                 println!("{} starts its sessions as interactive windows again", account.name);
             }
             println!("(sessions that run already stay as they are)");
+            Ok(0)
+        }
+        AccountCmd::Credit { name, amount } => {
+            let account = ctx.account(&name)?.clone();
+            if let Some(amount) = amount {
+                let usd = crate::credit::parse_amount(&amount)?;
+                crate::credit::set_credit(ctx, &account.name, usd)?;
+                match usd {
+                    Some(usd) => println!("{} has ${usd:.2} left as of now; clb counts down from it", account.name),
+                    None => println!("clb no longer counts down a credit for {}", account.name),
+                }
+            }
+            let spent = crate::credit::spent(ctx, &account.name);
+            println!("{}: {}", account.name, spent.line());
+            if spent.credit.is_none() {
+                println!("(say what the Console shows left: clb accounts credit {} <dollars>)", account.name);
+            }
             Ok(0)
         }
         AccountCmd::Hide { name } => {

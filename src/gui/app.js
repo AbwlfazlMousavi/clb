@@ -171,7 +171,8 @@
       const number = shape('text', { class: 'ring-number', x: 18, y: 22, 'text-anchor': 'middle' });
       number.textContent = String(Math.round(pct));
       svg.append(number);
-      box.title = title || label + ': ' + Math.round(pct) + '% used · resets in ' + window.resets_in;
+      box.title = title || label + ': ' + Math.round(pct) + '% used · resets in ' + window.resets_in
+        + (window.from_screen ? ' · from Claude\'s /usage, read ' + window.read_ago + ' ago' : '');
     } else {
       box.title = label + ': nothing reported yet';
       box.classList.add('empty');
@@ -255,6 +256,15 @@
         card.title = 'Log in, then press Check (or hide it under All accounts)';
       } else {
         const rings = make('div', 'rings');
+        if (account.api && !account.five_hour && !account.seven_day) {
+          // An account that pays per use has no limits: what it spent, and what is left of its
+          // credit (counted down from what the Console showed when it was said).
+          renderSpent(rings, account);
+          card.append(head, rings);
+          card.title = 'Pays per use: Claude reports what each turn of its sessions cost';
+          box.append(card);
+          continue;
+        }
         rings.append(ring('5h', account.five_hour), ring('7d', account.seven_day));
         // The Fable models' own weekly limit. Claude shows it only on its /usage screen, so it is
         // there once it was read from that screen (the small button), with how long ago.
@@ -264,7 +274,7 @@
         if (account.sessions) {
           const read = make('button', 'small read-usage', 'Read usage');
           read.type = 'button';
-          read.title = 'Read the Fable limit from Claude\'s /usage screen (it is opened for a moment in a session of this account that waits for a prompt)';
+          read.title = 'Read Claude\'s /usage screen: the 5-hour, weekly and Fable limits (it is opened for a moment in a session of this account that waits for a prompt)';
           read.addEventListener('click', () => readUsage(account.name, read));
           rings.append(read);
         }
@@ -272,6 +282,72 @@
         card.title = account.seen_ago ? 'Reported ' + account.seen_ago + ' ago by this account\'s own sessions' : 'No usage reported yet';
       }
       box.append(card);
+    }
+  }
+
+  function money(usd) {
+    return '$' + (Math.abs(usd) >= 100 ? Math.round(usd) : usd.toFixed(2));
+  }
+
+  // An API account's card: a ring of the credit used (when it was said), what was spent, and the
+  // buttons to count again (⟳) and to say what the Console shows left ($).
+  function renderSpent(rings, account) {
+    const spent = account.spent || { total: 0, sessions: 0 };
+    if (spent.credit != null) {
+      const start = spent.credit;
+      const used = start > 0 ? (spent.since_credit / start) * 100 : 100;
+      rings.append(ring('left', { pct: used, resets_in: money(Math.max(0, spent.left)) },
+        money(spent.left) + ' of ' + money(start) + ' left · ' + money(spent.since_credit) + ' spent since the Console showed ' + money(start) + ', ' + spent.credit_ago + ' ago'));
+    } else {
+      const unknown = ring('left', null);
+      unknown.title = 'The credit left is not known: press $ and say what the Console shows';
+      rings.append(unknown);
+    }
+    const total = make('div', 'spent');
+    total.append(make('b', 'spent-usd', money(spent.total)), make('span', 'ring-label', 'spent'));
+    total.title = money(spent.total) + ' spent in ' + spent.sessions + (spent.sessions === 1 ? ' session' : ' sessions') + ' of clb, as Claude reported it after each turn';
+    rings.append(total);
+    const read = make('button', 'small read-usage', 'Read usage');
+    read.type = 'button';
+    read.title = 'Count again what this account spent, and what is left of its credit';
+    read.addEventListener('click', () => readUsage(account.name, read));
+    const credit = make('button', 'small set-credit', 'Credit');
+    credit.type = 'button';
+    credit.title = 'Say what the Console shows left of this account\'s credit';
+    credit.addEventListener('click', () => openCredit(account));
+    rings.append(read, credit);
+  }
+
+  let creditFor = '';
+  function openCredit(account) {
+    creditFor = account.name;
+    const spent = account.spent || {};
+    $('credit-title').textContent = 'Credit of ' + account.name;
+    $('credit-usd').value = spent.left != null ? Math.max(0, spent.left).toFixed(2) : '';
+    $('credit-off').hidden = spent.credit == null;
+    $('credit-error').hidden = true;
+    $('dlg-credit').showModal();
+    $('credit-usd').focus();
+    $('credit-usd').select();
+  }
+
+  async function saveCredit(event, off) {
+    if (event) event.preventDefault();
+    const usd = off ? 'off' : $('credit-usd').value.trim();
+    const error = $('credit-error');
+    error.hidden = true;
+    if (!usd) { error.textContent = 'Say how many dollars the Console shows left, for example 87.50.'; error.hidden = false; return; }
+    $('credit-save').disabled = true;
+    try {
+      const data = await api('account-credit', { account: creditFor, usd });
+      toast(data.spent.left != null ? creditFor + ': ' + money(data.spent.left) + ' left; clb counts down from it' : 'clb no longer counts down a credit for ' + creditFor);
+      $('dlg-credit').close();
+      await freshState();
+    } catch (problem) {
+      error.textContent = problem.message;
+      error.hidden = false;
+    } finally {
+      $('credit-save').disabled = false;
     }
   }
 
@@ -374,8 +450,19 @@
     button.disabled = true;
     try {
       const data = await api('usage-read', { account });
-      const fable = data.bars.find((bar) => bar.label.toLowerCase().includes('fable'));
-      toast(fable ? 'Fable week: ' + Math.round(fable.pct) + '% used' : 'Claude shows no Fable limit for this account');
+      if (data.spent) {
+        // An account that pays per use: what it spent, and what is left.
+        const spent = data.spent;
+        toast(account + ': ' + money(spent.total) + ' spent' + (spent.left != null ? ' · ' + money(spent.left) + ' of ' + money(spent.credit) + ' left' : ' · press $ to say what the Console shows left'));
+        refreshState();
+        return;
+      }
+      // Every limit the screen showed: the 5-hour one, the week, the Fable week.
+      const named = (part) => data.bars.find((bar) => bar.label.toLowerCase().includes(part));
+      const said = [['session', '5h'], ['all models', 'week'], ['fable', 'Fable week']]
+        .map(([part, word]) => [named(part), word]).filter(([bar]) => bar)
+        .map(([bar, word]) => word + ' ' + Math.round(bar.pct) + '%');
+      toast(said.length ? 'From /usage: ' + said.join(' · ') : 'Claude\'s /usage showed no limits for this account');
       refreshState();
     } catch (error) {
       failed(error);
@@ -2562,6 +2649,9 @@
     $('form-group').addEventListener('submit', saveGroup);
     $('group-cancel').addEventListener('click', () => $('dlg-group').close());
     $('group-drop').addEventListener('click', dropGroup);
+    $('form-credit').addEventListener('submit', (event) => saveCredit(event, false));
+    $('credit-cancel').addEventListener('click', () => $('dlg-credit').close());
+    $('credit-off').addEventListener('click', () => saveCredit(null, true));
     $('btn-search').addEventListener('click', openSearch);
     $('search').addEventListener('input', () => { view.query = $('search').value; renderSessions(); });
     $('search').addEventListener('keydown', (event) => { if (event.key === 'Escape') { event.preventDefault(); closeSearch(); } });

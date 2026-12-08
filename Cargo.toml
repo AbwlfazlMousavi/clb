@@ -1,6 +1,6 @@
 [package]
 name = "clb"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "Run and control Claude Code CLI sessions from the terminal and from a private Telegram bot"
 repository = "https://github.com/AbwlfazlMousavi/clb"

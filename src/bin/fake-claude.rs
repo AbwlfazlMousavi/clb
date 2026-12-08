@@ -549,7 +549,7 @@ impl Fake {
             }
             "/usage" => {
                 // Claude's own usage screen. No hook reports it; Esc closes it.
-                out("\n  Current session\n  ██▌                          12% used\n  Resets 3pm (Europe/London)\n  Current week (all models)\n  ██████████████▌              77% used\n  Resets Dec 5 at 1pm (Europe/London)\n  Current week (Fable)\n  ███████████████████▌         97% used\n  Resets Dec 5 at 1pm (Europe/London)\n  d to show day · w to show week · Esc to close\n");
+                out("\n  Current session\n  ██▌                          12% used\n  Resets 3pm (UTC)\n  Current week (all models)\n  ██████████████▌              77% used\n  Resets Dec 5 at 1pm (Europe/London)\n  Current week (Fable)\n  ███████████████████▌         97% used\n  Resets Dec 5 at 1pm (Europe/London)\n  d to show day · w to show week · Esc to close\n");
                 self.wait_key(b"\x1b");
                 out("\n(usage closed)");
             }

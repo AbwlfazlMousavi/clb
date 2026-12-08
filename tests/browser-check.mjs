@@ -1,7 +1,7 @@
 // Drives clb's page in a headless Chrome with its own empty profile (the user's browsers are not
 // touched) and reports what it sees. Usage: node browser-check.mjs <link> <work dir> <out dir>
 import { spawn } from 'node:child_process';
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
 
 const [link, workDir, outDir] = process.argv.slice(2);
 const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -615,6 +615,22 @@ try {
   const lineOf = (card) => `getComputedStyle(${card}).getPropertyValue('--ws').trim()`;
   check(await js(`(() => { const cards = [...document.querySelectorAll('#sessions .session')]; const a = cards.find(c => c.textContent.includes('project-a')); const b = cards.find(c => c.textContent.includes('project-b')); const entry = (name) => [...document.querySelectorAll('#workspaces .workspace')].find(w => w.textContent.startsWith(name)); const colour = (e) => getComputedStyle(e).getPropertyValue('--ws').trim(); return !!colour(a) && !!colour(b) && colour(a) !== colour(b) && colour(a) === colour(entry('project-a')) && colour(b) === colour(entry('project-b')) && getComputedStyle(a).boxShadow.includes('inset'); })()`), 'sessions of different folders have different colour lines, the same as their workspace\'s entry');
   check(await js(`[...document.querySelectorAll('#sessions .session .tag.space')].map(t => t.textContent).sort().join('|') === 'project-a|project-b'`), 'with all sessions shown, each card names its folder in that colour');
+  {
+    // Under the pointer a card keeps its colour line, its border turns its workspace's colour, and
+    // a glow of that colour shows behind it; it goes when the pointer leaves.
+    const card = `[...document.querySelectorAll('#sessions .session')].find(c => c.textContent.includes('project-a'))`;
+    const [x, y] = await js(`(() => { const r = ${card}.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    const look = `(() => { const c = ${card}; const s = getComputedStyle(c); const probe = document.createElement('i'); probe.style.color = s.getPropertyValue('--ws').trim(); document.body.append(probe); const ws = getComputedStyle(probe).color; probe.remove(); return { ws, border: s.borderTopColor, shadow: s.boxShadow }; })()`;
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 0 });
+    await sleep(250);
+    const hovered = await js(look);
+    check(hovered.border === hovered.ws && hovered.shadow.includes('inset') && hovered.shadow.includes('14px'), 'under the pointer a card keeps its colour line and gets its workspace\'s border and glow', hovered);
+    await shot('9b-hover');
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2, buttons: 0 });
+    await sleep(250);
+    const left = await js(look);
+    check(left.shadow.includes('inset') && !left.shadow.includes('14px'), 'the glow is there only under the pointer', left);
+  }
   await pick('project-a');
   await until(`document.querySelectorAll('#sessions .session').length === 1 && document.querySelectorAll('#sessions .session .tag.space').length === 0`, 'with one workspace chosen the line is enough: the folder\'s name is not repeated');
   await pick('All');
@@ -789,6 +805,21 @@ try {
   await until(`!document.getElementById('acc-error').hidden && document.getElementById('acc-error').textContent.includes('already')`, 'a name that is taken is refused in the form');
   await shot('9d-accounts-added');
   await click('#acc-close');
+
+  // An API account (it pays per use, run headless): what it spent and the credit left, not limits.
+  appendFileSync(process.env.CLB_HOME + '/config.toml', '\n[[accounts]]\nname = "api"\nconfig_dir = "/fake/.claude-account-api"\nusage_key = "claude-account-api"\nheadless = true\n');
+  const apiCard = `[...document.querySelectorAll('.account')].find(c => c.querySelector('.account-name').textContent === 'api')`;
+  await until(`!!${apiCard} && !!${apiCard}.querySelector('.spent') && ${apiCard}.querySelector('.spent-usd').textContent === '$0.00' && ![...${apiCard}.querySelectorAll('.ring-label')].some(l => l.textContent.startsWith('5h'))`, 'an API account\'s card shows what it spent instead of the 5h and 7d rings');
+  check(await js(`${apiCard}.querySelector('.ring.empty') !== null && !!${apiCard}.querySelector('button.read-usage') && !!${apiCard}.querySelector('button.set-credit')`), 'its credit is not known until it is said, and it has ⟳ and $');
+  await click(`.account:last-child button.set-credit`);
+  await until(`document.getElementById('dlg-credit').open && document.getElementById('credit-off').hidden`, '$ asks what the Console shows left');
+  await typeInto('credit-usd', '5');
+  await click('#credit-save');
+  await until(`!document.getElementById('dlg-credit').open && document.getElementById('toast').textContent.includes('$5.00 left')`, 'the credit is taken');
+  await until(`${apiCard}.querySelector('.ring:not(.empty) .ring-when') && ${apiCard}.querySelector('.ring .ring-when').textContent === '$5.00'`, 'the card shows the credit left under its ring');
+  await click(`.account:last-child button.read-usage`);
+  await until(`document.getElementById('toast').textContent.startsWith('api: $0.00 spent · $5.00 of $5.00 left')`, '⟳ counts again what it spent');
+  await shot('9f-api-account');
 
   // Stop the page from the page (clb gui --stop).
   await click('#btn-setup');

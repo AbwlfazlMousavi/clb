@@ -1203,8 +1203,14 @@ fn the_fable_limit_and_the_machines_in_the_pages_data() {
     let fable = &state["accounts"][0]["fable"];
     assert_eq!((fable["pct"].clone(), fable["label"].clone()), (json!(97.0), json!("Current week (Fable)")));
     assert!(fable["resets"].as_str().unwrap().starts_with("Resets Dec 5") && fable["read_ago"].is_string());
-    // The same moment as the week's limit on Claude's screen; this account reports no week, so its own words.
+    // Claude's words in another zone than this machine's: they are shown as they are.
     assert_eq!(fable["resets_in"], "Dec 5 1pm");
+    // The 5-hour number from the screen (in UTC there: its moment is known), as nothing newer was
+    // reported; the week's moment is not known, so the week stays as reported (nothing).
+    let five = &state["accounts"][0]["five_hour"];
+    assert_eq!((five["pct"].clone(), five["from_screen"].clone()), (json!(12.0), json!(true)), "{five}");
+    assert!(five["resets_in"].as_str().map_or(false, |t| !t.is_empty() && !t.contains("pm")), "{five}");
+    assert_eq!(state["accounts"][0]["seven_day"], Value::Null);
     assert_eq!(state["accounts"][1]["fable"], Value::Null, "read for one account only");
     // The session's own tags: its account and its model.
     assert_eq!((page.session(&id)["account"].clone(), page.session(&id)["model"].clone()), (json!("main"), json!("claude-opus-5-5")));
@@ -1398,4 +1404,49 @@ fn files_and_pictures_in_a_message_through_the_page() {
     // Plain text is sent as before.
     page.ok("send", json!({"id": id, "text": "only [text]", "files": {}}));
     page.wait_result(&id, "echo: only [text]");
+}
+
+#[test]
+fn an_api_accounts_spending_and_credit_through_the_page() {
+    let env = Env::new();
+    let page = Page::start(&env);
+    env.ok(&["accounts", "headless", "second", "on"]);
+    // No spending yet, no credit said: nothing to count down.
+    let state = page.ok("state", json!({}));
+    let card = state["accounts"].as_array().unwrap().iter().find(|a| a["name"] == "second").unwrap().clone();
+    assert_eq!((card["api"].clone(), card["spent"]["total"].clone(), card["spent"]["left"].clone()), (json!(true), json!(0.0), Value::Null), "{card}");
+    assert_eq!(state["accounts"][0]["spent"], Value::Null, "a subscription account has limits, not spending");
+    // ⟳ on its card needs no session: it counts what the sessions spent.
+    assert_eq!(page.ok("usage-read", json!({"account": "second"}))["spent"]["total"], 0.0);
+    page.ok("account-credit", json!({"account": "second", "usd": "$1.00"}));
+    // Two turns of a headless session: Claude reports $0.0125 a turn.
+    let id = page.ok("new", json!({"account": "second", "path": env.work_dir()}))["id"].as_str().unwrap().to_string();
+    page.wait_kind(&id, "idle");
+    assert_eq!(page.session(&id)["headless"], true);
+    page.ok("send", json!({"id": id, "text": "one"}));
+    page.wait_result(&id, "echo: one");
+    page.ok("send", json!({"id": id, "text": "two"}));
+    page.wait_result(&id, "echo: two");
+    let spent = page.ok("usage-read", json!({"account": "second"}))["spent"].clone();
+    assert!((spent["total"].as_f64().unwrap() - 0.025).abs() < 1e-9, "{spent}");
+    assert!((spent["left"].as_f64().unwrap() - 0.975).abs() < 1e-9, "{spent}");
+    assert_eq!((spent["sessions"].clone(), spent["credit"].clone()), (json!(1), json!(1.0)));
+    assert!(spent["line"].as_str().unwrap().contains("$0.97 of $1.00 left") || spent["line"].as_str().unwrap().contains("$0.98 of $1.00 left"), "{spent}");
+    // A forgotten session still counts.
+    page.ok("close", json!({"id": id}));
+    page.ok("forget", json!({"id": id}));
+    let spent = page.ok("usage-read", json!({"account": "second"}))["spent"].clone();
+    assert!((spent["total"].as_f64().unwrap() - 0.025).abs() < 1e-9 && spent["sessions"] == 0, "{spent}");
+    // The terminal says the same.
+    assert!(env.ok(&["usage", "second"]).contains("spent $0.03"), "{}", env.ok(&["usage", "second"]));
+    assert!(env.ok(&["accounts", "credit", "second"]).contains("of $1.00 left"));
+    // A bad amount is refused; off forgets the credit.
+    for bad in [json!("lots"), json!(-2), json!("-1")] {
+        let (status, refused) = page.api("account-credit", json!({"account": "second", "usd": bad}));
+        assert!(status == 400 && refused["error"].as_str().unwrap().contains("dollars"), "{refused}");
+    }
+    assert_eq!(page.api("account-credit", json!({"account": "nobody", "usd": "1"})).0, 400);
+    assert_eq!(page.ok("account-credit", json!({"account": "second", "usd": "off"}))["spent"]["credit"], Value::Null);
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(env.home.path().join("credit.json")).unwrap().permissions().mode() & 0o777, 0o600);
 }

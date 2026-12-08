@@ -206,6 +206,8 @@ pub fn forget(ctx: &Ctx, id: &str) -> Result<()> {
     if view.alive || ctx.tmux().has_session(&view.meta.tmux_name()) {
         bail!("session {id} is still running; close it first");
     }
+    // What it spent of an API credit still counts.
+    crate::credit::keep(ctx, &view.meta.account, &ctx.paths.session_dir(id));
     std::fs::remove_dir_all(ctx.paths.session_dir(id))?;
     Ok(())
 }
@@ -227,6 +229,7 @@ pub fn prune(ctx: &Ctx) {
     for view in list(ctx, true) {
         let last = (view.last_ts / 1000).max(view.meta.created_at);
         if view.status == state::Status::Exited && now.saturating_sub(last) > KEEP_ENDED_SECS {
+            crate::credit::keep(ctx, &view.meta.account, &ctx.paths.session_dir(&view.meta.id));
             let _ = std::fs::remove_dir_all(ctx.paths.session_dir(&view.meta.id));
         }
     }

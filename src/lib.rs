@@ -10,6 +10,7 @@ pub mod cli;
 pub mod close;
 pub mod config;
 pub mod control;
+pub mod credit;
 pub mod daemon;
 pub mod dialog;
 pub mod doctor;

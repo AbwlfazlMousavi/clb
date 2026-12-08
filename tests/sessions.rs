@@ -922,6 +922,12 @@ fn the_fable_limit_is_read_from_claudes_own_usage_screen() {
     // What was read is kept for the account.
     let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(env.home.path().join("limits.json")).unwrap()).unwrap();
     assert_eq!(kept["main"]["bars"][2]["label"], "Current week (Fable)");
+    // With the moment the 5-hour limit starts afresh (3pm UTC, within a day), worked out when it was read.
+    let at = kept["main"]["bars"][0]["resets_at"].as_u64().expect("the moment of the 5-hour reset");
+    let read_at = kept["main"]["read_at"].as_u64().unwrap();
+    assert!(at + 60 >= read_at && at <= read_at + 86_400 && at % 3600 == 15 * 3600 % 3600 && (at % 86_400) / 3600 == 15, "{at} {read_at}");
+    // `clb accounts` now shows the screen's 5-hour number: nothing newer was reported.
+    assert!(row_of(&env.ok(&["accounts"]), "main").join(" ").contains("5h 12%"), "{}", env.ok(&["accounts"]));
     // A session that is working is not disturbed.
     env.ok(&["send", &id, "slow"]);
     env.wait_state(&id, "busy");

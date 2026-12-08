@@ -219,7 +219,7 @@ impl App {
             .ctx
             .cfg
             .shown()
-            .map(|a| (a.name.clone(), usage::read(Path::new(&self.ctx.cfg.usage_dir), &a.usage_key, now)))
+            .map(|a| (a.name.clone(), crate::limits::usage_of(&self.ctx, a, now)))
             .collect();
         self.preview = match self.current() {
             // An ended session has no screen any more: show its last result.

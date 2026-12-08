@@ -211,6 +211,21 @@
   </form>
 </dialog>
 
+<dialog id="dlg-credit" aria-labelledby="credit-title">
+  <form id="form-credit" method="dialog">
+    <h2 id="credit-title">Credit</h2>
+    <p class="hint">Claude Code is not told how much of an API credit is left. Say what the Console shows under Billing now: clb counts down from it with what this account's sessions spend, as Claude reports it after each turn.</p>
+    <label for="credit-usd">Dollars left</label>
+    <input id="credit-usd" type="text" inputmode="decimal" autocomplete="off" maxlength="12" placeholder="87.50">
+    <p id="credit-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button id="credit-off" type="button" class="danger" hidden>Stop counting</button>
+      <button id="credit-cancel" type="button">Cancel</button>
+      <button id="credit-save" class="primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="dlg-group" aria-labelledby="group-title">
   <form id="form-group" method="dialog">
     <h2 id="group-title">New group</h2>
@@ -488,7 +503,8 @@
     </dl>
 
     <h3>The usage numbers</h3>
-    <p>They are the last numbers each account's own sessions reported: <b>5h</b> is the five-hour window, <b>7d</b> the weekly one. They only change while a session of that account is open, so “reported 2d ago” means the number is two days old.</p>
+    <p>They are the last numbers each account's own sessions reported: <b>5h</b> is the five-hour window, <b>7d</b> the weekly one. They only change while a session of that account is open, so “reported 2d ago” means the number is two days old. <b>⟳</b> reads Claude's own <code>/usage</code> screen in a session of the account that waits for a prompt: the Fable models' weekly limit (a third ring, only there), and the 5h and 7d numbers too when they are newer than the last report.</p>
+    <p>An API account (it pays per use) has no limits: its card shows what its sessions spent, as Claude reported it after each turn, and how much of its credit is left. Claude Code is not told the balance, so press <b>$</b> and say what the Console shows under Billing; clb counts down from it. <b>⟳</b> counts again.</p>
 
     <h3>This page and its link</h3>
     <p>The page is served only on this Mac and works only with the link <code>clb gui</code> opens. Each start makes a new link, so open the page with <code>clb gui</code>, not from a bookmark. <code>clb gui --stop</code> stops serving it; the sessions keep running.</p>

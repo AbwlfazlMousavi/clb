@@ -318,6 +318,11 @@ button.small { padding: 2px 10px; font-size: 12.5px; box-shadow: none; }
 /* Read Claude's /usage screen: a small round button with an arrow; the words are its tooltip. */
 .rings button.read-usage { align-self: center; flex: none; width: 24px; height: 24px; padding: 0; font-size: 0; line-height: 1; display: inline-grid; place-items: center; overflow: hidden; }
 .rings button.read-usage::before { content: "⟳"; font-size: 13px; }
+/* An API account: what it spent (beside the ring of its credit), and the $ to say what is left. */
+.spent { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 40px; }
+.spent-usd { font: 650 14px var(--round); color: var(--text); font-variant-numeric: tabular-nums; line-height: 40px; }
+.rings button.set-credit { align-self: center; flex: none; width: 24px; height: 24px; padding: 0; font-size: 0; line-height: 1; display: inline-grid; place-items: center; overflow: hidden; }
+.rings button.set-credit::before { content: "$"; font-size: 12px; font-weight: 650; }
 
 /* A count with the colour of its state. */
 .tally { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -381,11 +386,21 @@ button.small { padding: 2px 10px; font-size: 12.5px; box-shadow: none; }
   box-shadow: none;
 }
 .session { padding-left: 15px; box-shadow: inset 4px 0 0 var(--ws, transparent); }
-.session:hover:not(:disabled) { background: var(--glass-strong); border-color: var(--line); }
+/* A card keeps its workspace's colour: the line on its left always (also while it is pressed or
+   dragged), its border and ring when it is the chosen one, and on hover only a glow behind it. */
+.session { --ws-glow: color-mix(in srgb, var(--ws, var(--accent)) 45%, transparent); --ws-ring: color-mix(in srgb, var(--ws, var(--accent)) 28%, transparent); }
+.session:hover:not(:disabled), .session:active:not(:disabled) {
+  background: var(--glass-strong);
+  border-color: var(--ws, var(--accent));
+  box-shadow: inset 4px 0 0 var(--ws, transparent), 0 0 14px 1px var(--ws-glow);
+}
 .session[aria-current="true"] {
   background: var(--glass-strong);
-  border-color: var(--accent);
-  box-shadow: inset 4px 0 0 var(--ws, transparent), 0 0 0 3px var(--accent-soft), var(--lift-small);
+  border-color: var(--ws, var(--accent));
+  box-shadow: inset 4px 0 0 var(--ws, transparent), 0 0 0 3px var(--ws-ring), var(--lift-small);
+}
+.session[aria-current="true"]:hover:not(:disabled), .session[aria-current="true"]:active:not(:disabled) {
+  box-shadow: inset 4px 0 0 var(--ws, transparent), 0 0 0 3px var(--ws-ring), 0 0 16px 2px var(--ws-glow);
 }
 /* One colour per folder: the line on a card, the folder's name on it, the workspace's entry. */
 .ws-0 { --ws: #d9773a; } .ws-1 { --ws: #2f9bd6; } .ws-2 { --ws: #9a68d8; } .ws-3 { --ws: #46a868; }
