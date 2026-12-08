@@ -821,6 +821,36 @@ try {
   await until(`document.getElementById('toast').textContent.startsWith('api: $0.00 spent · $5.00 of $5.00 left')`, '⟳ counts again what it spent');
   await shot('9f-api-account');
 
+  // Move a session to another account (clb move); Claude's question about it is answered here.
+  await click('#btn-new');
+  await until(`document.getElementById('dlg-new').open`, 'a new session, to move it later');
+  await js(`[...document.querySelectorAll('#new-accounts input')].find(i => i.value === 'claude7').click()`);
+  await typeInto('new-path', workDir);
+  await typeInto('new-name', 'to move');
+  await click('#new-start');
+  await until(`document.getElementById('p-status').textContent === 'idle' && document.getElementById('p-tag').textContent.includes('· to move · claude7')`, 'it runs under claude7');
+  await sendPrompt('a step under claude7');
+  await until(`[...document.querySelectorAll('.session-result')].some(e => e.textContent.includes('echo: a step under claude7'))`, 'it has a conversation');
+  check(await js(`!document.getElementById('btn-move').hidden`), 'a session with a conversation offers Move…');
+  await click('#btn-move');
+  await until(`document.getElementById('dlg-move').open`, 'Move… asks which account');
+  check(await js(`[...document.querySelectorAll('#move-accounts input')].map(i => i.value).join(',')`) === 'demo', 'it offers the shown accounts but its own, one that runs headless only and those not logged in', await js(`[...document.querySelectorAll('#move-accounts input')].map(i => i.value).join(',')`));
+  check(await js(`document.getElementById('move-what').textContent.includes('closed first')`), 'it says that a running session is closed first');
+  await click('#move-go');
+  await until(`!document.getElementById('move-error').hidden && document.getElementById('dlg-move').open`, 'moving without an account is refused in the form');
+  await js(`[...document.querySelectorAll('#move-accounts input')].find(i => i.value === 'demo').click()`);
+  await shot('9g-move');
+  await click('#move-go');
+  await until(`!document.getElementById('dlg-move').open && document.getElementById('p-tag').textContent.includes('· to move · demo')`, 'the session goes on under the other account, with its name');
+  await until(`[...document.querySelectorAll('#choices button')].map(b => b.textContent).join('|') === 'Exit Claude Code|Change login|Copy to you@example.com and continue'`, 'Claude\'s question about the move shows with its own choices');
+  await shot('9h-move-question');
+  await js(`[...document.querySelectorAll('#choices button')].find(b => b.textContent.startsWith('Copy to')).click()`);
+  await until(`[...document.querySelectorAll('#choices button')].map(b => b.textContent).join('|') === 'Continue|Go Back'`, 'then whether to copy it to this account');
+  await js(`[...document.querySelectorAll('#choices button')].find(b => b.textContent === 'Continue').click()`);
+  await until(`document.getElementById('screen').textContent.includes('Copied to you@example.com') && document.getElementById('choices').hidden`, 'Continue: it goes on under that account');
+  await sendPrompt('a step under demo');
+  await until(`[...document.querySelectorAll('.session-result')].some(e => e.textContent.includes('echo: a step under demo'))`, 'and takes prompts there');
+
   // Stop the page from the page (clb gui --stop).
   await click('#btn-setup');
   await until(`document.getElementById('dlg-setup').open`, 'the Check panel opens again');

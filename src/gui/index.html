@@ -69,6 +69,7 @@
       </div>
       <div class="actions">
         <button id="btn-resume" type="button" class="primary" hidden>Resume</button>
+        <button id="btn-move" type="button" title="Go on with this conversation under another account" hidden>Move…</button>
         <button id="btn-terminal" type="button" title="Open the real screen in a Terminal window">Terminal</button>
         <button id="btn-stop" type="button" title="Stop the running turn (Esc)">Stop</button>
         <button id="btn-close" type="button" class="danger">Close</button>
@@ -271,6 +272,23 @@
   </form>
 </dialog>
 
+<dialog id="dlg-move" aria-labelledby="move-title">
+  <form id="form-move" method="dialog">
+    <h2 id="move-title">Move to another account</h2>
+    <p id="move-what" class="hint"></p>
+    <fieldset>
+      <legend>Go on under</legend>
+      <div id="move-accounts" class="choices"></div>
+    </fieldset>
+    <p id="move-how" class="hint">Its conversation is copied to that account, and the session opens there in the same folder, with the same name. Claude then asks once whether to go on with it there: pick “Copy to … and continue”, then “Continue”. The account it comes from keeps its own copy.</p>
+    <p id="move-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button id="move-cancel" type="button">Cancel</button>
+      <button id="move-go" class="primary" type="submit">Move</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="dlg-confirm" aria-labelledby="confirm-text">
   <form method="dialog">
     <p id="confirm-text"></p>
@@ -403,6 +421,8 @@
     <p>A closed session stays under <b>Closed sessions</b> (on the left) for 30 days. Each one there has <b>Resume</b>, which opens it again with the same Claude conversation, folder, account and name, and <b>Forget</b>, which removes it from the list. Choosing one shows its last result. <b>Forget all closed sessions</b> empties the list. Forgetting only removes it here: the conversation stays in Claude's own history.</p>
     <p>For a conversation that was not started here, choose <b>Continue the most recent conversation in this folder</b> or <b>Pick an earlier conversation</b> in the New session form.</p>
 
+    <h3>Move a session to another account</h3>
+    <p>For a task that one account started and another should finish, for instance when the first has reached its limit. <b>Move…</b> (beside Terminal) asks for the account to go on under. A running session is closed first (a turn that is running stops); its conversation is copied to that account, and the session opens there with the same conversation, folder and name, in its place in the list. Claude sees that the conversation was started by another account and asks once what to do: pick <b>Copy to … and continue</b>, then <b>Continue</b>, under the screen. <b>Exit Claude Code</b> leaves it with the account it came from. The account it comes from keeps its own copy. In a terminal: <code>clb move &lt;id&gt; &lt;account&gt;</code>.</p>
     <h3>Saved folders</h3>
     <p>A folder you use often can be kept under a short name. In the New session form, write or pick the folder, write a name in the box under it and press <b>Save folder</b>. From then on the name is a button above the folder box, and you can write the name instead of the path.</p>
     <p>To start in a folder inside a saved one, write the name, a slash and the folder: <code>work/api</code>. Choosing a saved folder also lists the folders inside it to pick from. The <b>×</b> on a saved folder's button forgets the name; the folder itself is not touched.</p>

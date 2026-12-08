@@ -1136,6 +1136,8 @@
     $('p-named').textContent = s.named_by === 'you' ? 'Named by you.' : s.named_by === 'claude' ? 'Named by Claude. Rename gives it a name of your own.' : 'No name yet: shown under the folder\'s name until Claude names it.';
     // An ended session can be opened again when it got as far as a Claude conversation.
     $('btn-resume').hidden = !(ended && s.resumable);
+    // It can go on under another account (`clb move`).
+    $('btn-move').hidden = !s.movable;
     // The model and the permission mode of a running session, and the two ways to change them.
     $('p-run').hidden = ended || !s.alive;
     labelled($('p-model'), 'Model: ', s.model || 'not known yet');
@@ -2209,6 +2211,66 @@
     }
   }
 
+  // ---- moving to another account (`clb move`) ------------------------------------------------------
+  // The accounts it can go on under: shown in clb, not its own, not one that runs headless only
+  // (Claude's question about the move needs a screen), and not one known to be logged out.
+  function openMove() {
+    const s = current();
+    if (!s) return;
+    $('move-what').textContent = s.id + ' · ' + s.name + ' is on ' + s.account + (s.alive ? ' and running: it is closed first, and a turn that is running stops.' : '.');
+    const box = $('move-accounts');
+    box.replaceChildren();
+    const others = shownAccounts().filter((a) => a.name !== s.account && !a.api && view.logins[a.name] !== false);
+    for (const account of others) {
+      const label = make('label', 'choice');
+      const radio = make('input');
+      radio.type = 'radio';
+      radio.name = 'move-account';
+      radio.value = account.name;
+      label.append(radio, make('span', 'choice-name', account.name), make('span', 'choice-usage', account.short));
+      box.append(label);
+    }
+    $('move-error').textContent = others.length ? '' : 'There is no other account to move it to.';
+    $('move-error').hidden = others.length > 0;
+    $('move-go').disabled = others.length === 0;
+    $('dlg-move').showModal();
+  }
+
+  async function moveSession() {
+    const id = view.selected;
+    const chosen = document.querySelector('#move-accounts input:checked');
+    $('move-error').hidden = true;
+    if (!chosen) {
+      $('move-error').textContent = 'Choose the account to go on under.';
+      $('move-error').hidden = false;
+      return;
+    }
+    $('move-go').disabled = true;
+    try {
+      let made;
+      try {
+        made = await api('move', { id, account: chosen.value });
+      } catch (problem) {
+        // It was started with flags that switch the permission prompts off: ask again.
+        if (!(problem.data && problem.data.risky)) throw problem;
+        const yes = await confirmBox('This session was started with ' + problem.data.risky.join(', ') + ', so Claude can act in it without asking you first. Move it that way?', 'Move without those checks');
+        if (!yes) return;
+        made = await api('move', { id, account: chosen.value, risky: true });
+      }
+      $('dlg-move').close();
+      await freshState();
+      setTab('screen');
+      select(made.id);
+      toast('Moved to ' + made.account + ' as ' + made.id + (made.asks ? ': answer Claude\'s question below' : ''));
+    } catch (problem) {
+      if (problem.status === 401) { $('dlg-move').close(); failed(problem); return; }
+      $('move-error').textContent = problem.message;
+      $('move-error').hidden = false;
+    } finally {
+      $('move-go').disabled = false;
+    }
+  }
+
   async function forgetById(id) {
     try {
       await api('forget', { id });
@@ -2584,6 +2646,12 @@
     $('rename-auto').addEventListener('click', () => saveName(''));
     $('form-rename').addEventListener('submit', (event) => { event.preventDefault(); saveName($('rename-name').value); });
     $('btn-resume').addEventListener('click', () => resumeById(view.selected, $('btn-resume')));
+    $('btn-move').addEventListener('click', openMove);
+    $('move-cancel').addEventListener('click', () => $('dlg-move').close());
+    $('form-move').addEventListener('submit', (event) => {
+      event.preventDefault();
+      moveSession();
+    });
     $('btn-forget-ended').addEventListener('click', forgetAllClosed);
 
     $('btn-setup').addEventListener('click', openSetup);

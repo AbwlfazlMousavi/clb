@@ -158,6 +158,7 @@ pub const PARITY: &[(&str, &[&str])] = &[
     ("model", &["model"]),
     ("rename", &["rename"]),
     ("resume", &["resume"]),
+    ("move", &["move"]),
     ("folder", &["folder-add", "folder-rm", "state"]),
     // The full-screen list is the terminal's version of the page itself.
     ("ui", &["state", "screen"]),
@@ -714,6 +715,21 @@ fn api(app: &App, name: &str, body: &Value) -> Answer {
             let meta = launch::resume(ctx, &view.meta.id, "gui", confirmed).map_err(|e| fail(400, e))?;
             Ok(json!({"id": meta.id}))
         }
+        // `clb move`: the session goes on under another account.
+        "move" => {
+            let view = session(app, body)?;
+            let account = text("account");
+            if account.is_empty() {
+                return Err(fail(400, "choose the account to move it to"));
+            }
+            let risky = launch::risky_flags(&view.meta.argv);
+            let confirmed = body.get("risky").and_then(Value::as_bool).unwrap_or(false);
+            if !risky.is_empty() && !confirmed {
+                return Err((409, json!({"error": format!("{} needs to be confirmed", risky.join(", ")), "risky": risky})));
+            }
+            let moved = crate::transfer::move_to(ctx, &view.meta.id, &account, "gui", confirmed).map_err(|e| fail(400, e))?;
+            Ok(json!({"id": moved.meta.id, "from": moved.from, "account": account, "closed": moved.was_running, "asks": moved.asks}))
+        }
         // `clb attach`: the real screen, in a Terminal window.
         "attach" => {
             let view = session(app, body)?;
@@ -1036,6 +1052,9 @@ fn state(app: &App) -> Value {
                 "name": v.name,
                 "named_by": v.named_by,
                 "resumable": !v.alive && v.resume_id().is_some(),
+                // It can go on under another account (`clb move`): it has a conversation, and a
+                // screen for Claude's question about it.
+                "movable": !v.meta.headless && v.resume_id().is_some(),
                 "model": v.model,
                 "account": v.meta.account,
                 // Claude runs headless (claude -p) in it: no screen of Claude's own, see `headless`.

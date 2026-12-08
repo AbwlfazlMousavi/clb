@@ -29,6 +29,15 @@
 //! - a paste that is only the path of a picture becomes `[Image #N]` in its input box, as in the
 //!   CLI (a picture dropped into its terminal arrives that way).
 //!
+//! - with `CLAUDE_CONFIG_DIR` set to a folder that exists, it keeps each conversation where the
+//!   CLI does (`projects/<working folder>/<id>.jsonl`, first line: the account that started it)
+//!   and says so in its hooks (`transcript_path`). A conversation that another account started
+//!   (another config folder) is not simply opened: after `SessionStart` it asks as the CLI does,
+//!   "This session belongs to another account" (Exit Claude Code / Change login / Copy to … and
+//!   continue), then "Copy this session to …?" (Continue / Go Back, the cursor on Go Back).
+//!   Continue goes on in a copy of its own under a new id (`SessionEnd` with reason `resume`,
+//!   then `SessionStart` with source `fork`); Exit ends it.
+//!
 //! `FAKE_CLAUDE_TRUST=1` shows a trust question first; no hook runs until it is answered.
 //!
 //! With `-p` it is headless Claude instead, in its streaming mode: see `print`.
@@ -89,6 +98,39 @@ struct Fake {
     /// many shells run in the background.
     boxed: bool,
     shells: u32,
+    /// Where this conversation is kept (see `transcript_of`).
+    transcript: Option<std::path::PathBuf>,
+}
+
+/// Where the CLI keeps a conversation: `<config folder>/projects/<the working folder, with every
+/// character that is not a letter or a digit as ->/<id>.jsonl`. Only with `CLAUDE_CONFIG_DIR` set
+/// to a folder that exists, so the fake never writes into a real `~/.claude`.
+fn transcript_of(session: &str) -> Option<std::path::PathBuf> {
+    let config = std::env::var("CLAUDE_CONFIG_DIR").ok().filter(|d| std::path::Path::new(d).is_dir())?;
+    let cwd = std::env::current_dir().ok()?.display().to_string();
+    let project: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    Some(std::path::Path::new(&config).join("projects").join(project).join(format!("{session}.jsonl")))
+}
+
+/// The account this CLI runs under: its config folder stands for it.
+fn own_account() -> String {
+    std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default()
+}
+
+/// The account that started a conversation: the first line of its file says.
+fn owner_of(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let first: Value = serde_json::from_str(text.lines().next()?).ok()?;
+    first.get("accountUuid").and_then(Value::as_str).map(str::to_string)
+}
+
+/// A new conversation's file, started by this account.
+fn start_transcript(path: &std::path::Path, session: &str, rest: &str) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let first = json!({"type": "start", "sessionId": session, "accountUuid": own_account()});
+    let _ = std::fs::write(path, format!("{first}\n{rest}"));
 }
 
 fn raw_mode(on: bool, saved: &mut libc::termios) {
@@ -131,8 +173,69 @@ impl Fake {
         let _ = self.log.flush();
     }
 
-    fn hook(&self, event: &str, tool: Option<&str>, payload: Value) {
+    fn hook(&self, event: &str, tool: Option<&str>, mut payload: Value) {
+        if let Some(path) = &self.transcript {
+            payload["transcript_path"] = json!(path.display().to_string());
+        }
         run_hook(&self.settings, &self.session, event, tool, payload);
+    }
+
+    /// A prompt, written into the conversation's file.
+    fn record(&self, text: &str) {
+        if let Some(path) = &self.transcript {
+            let line = json!({"type": "user", "sessionId": self.session, "accountUuid": own_account(), "message": text});
+            if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(path) {
+                let _ = writeln!(file, "{line}");
+            }
+        }
+    }
+
+    /// The conversation was started by another account: the CLI asks before it goes on with it.
+    fn account_question(&mut self) {
+        let email = std::env::var("FAKE_CLAUDE_EMAIL").unwrap_or_else(|_| "you@example.com".to_string());
+        loop {
+            let first = self.plain_dialog(
+                &format!(" This session belongs to another account\n\n Started as    another account\n Logged in as  {email}"),
+                &["Exit Claude Code", "Change login", &format!("Copy to {email} and continue")],
+                "Enter to confirm · Esc to exit",
+            );
+            match first {
+                Some(2) => {
+                    let sure = self.plain_dialog_from(
+                        1,
+                        &format!(" Copy this session to {email}?\n\n Continuing this conversation in a new account shares its history, including the files that Claude read, with that account."),
+                        &["Continue", "Go Back"],
+                        "Enter to confirm · Esc to cancel",
+                    );
+                    if sure == Some(0) {
+                        self.fork(&email);
+                        return;
+                    }
+                }
+                // Another login is not part of the fake: it asks again.
+                Some(1) => {}
+                _ => {
+                    self.hook("SessionEnd", None, json!({"reason": "prompt_input_exit"}));
+                    out("\nbye\n");
+                    std::process::exit(0);
+                }
+            }
+        }
+    }
+
+    /// Go on in a copy of the conversation that belongs to this account, under a new id. The
+    /// account that started it keeps the original.
+    fn fork(&mut self, email: &str) {
+        self.hook("SessionEnd", None, json!({"reason": "resume"}));
+        let before = self.transcript.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        self.session = uuid::Uuid::new_v4().to_string();
+        self.transcript = transcript_of(&self.session);
+        if let Some(path) = &self.transcript {
+            let rest: String = before.lines().skip(1).map(|l| format!("{l}\n")).collect();
+            start_transcript(path, &self.session, &rest);
+        }
+        self.hook("SessionStart", None, json!({"source": "fork"}));
+        out(&format!("\nCopied to {email}. The original stays with the account that started it."));
     }
 
     /// A paste that is only the path of a picture (spaces escaped, as a terminal pastes a dropped
@@ -373,7 +476,12 @@ impl Fake {
     /// A dialog whose choices have no numbers: ↑ and ↓ move the cursor, Enter takes the marked
     /// choice (its position is returned), Esc leaves (`None`).
     fn plain_dialog(&mut self, above: &str, choices: &[&str], below: &str) -> Option<usize> {
-        let mut at = 0;
+        self.plain_dialog_from(0, above, choices, below)
+    }
+
+    /// The same, with the cursor on another choice first.
+    fn plain_dialog_from(&mut self, start: usize, above: &str, choices: &[&str], below: &str) -> Option<usize> {
+        let mut at = start;
         let mut escape: Vec<u8> = Vec::new();
         loop {
             if escape.is_empty() {
@@ -578,6 +686,7 @@ impl Fake {
             }
             _ => {
                 self.hook("UserPromptSubmit", None, json!({"prompt": text, "permission_mode": MODES[self.mode].0}));
+                self.record(&text);
                 // As if Claude named the conversation after its first prompt.
                 if !self.named {
                     self.named = true;
@@ -613,6 +722,10 @@ impl Fake {
         }
         let resumed = std::env::args().any(|a| a == "--resume" || a == "--continue");
         self.hook("SessionStart", None, json!({"source": if resumed { "resume" } else { "startup" }, "model": self.model}));
+        // Another account's conversation: asked about after SessionStart, as the CLI does.
+        if self.transcript.as_deref().and_then(owner_of).map_or(false, |owner| owner != own_account()) {
+            self.account_question();
+        }
         out(if resumed { "fake claude ready (resumed)" } else { "fake claude ready" });
         out(&format!("\n{}", MODES[self.mode].1));
         self.prompt();
@@ -1075,7 +1188,15 @@ fn main() {
         unread: None,
         boxed: false,
         shells: 0,
+        transcript: None,
     };
+    // Its conversation's file: kept where it is, or started now for a new one.
+    fake.transcript = transcript_of(&fake.session);
+    if let Some(path) = &fake.transcript {
+        if !path.exists() {
+            start_transcript(path, &fake.session, "");
+        }
+    }
     // Record how it was started, for the tests.
     let started = json!({"args": args, "config_dir": std::env::var("CLAUDE_CONFIG_DIR").ok(), "claudecode": std::env::var("CLAUDECODE").ok(), "clb_session": std::env::var("CLB_SESSION").ok(), "classic": std::env::var("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN").ok()});
     let _ = std::fs::write(".fake-claude.start", started.to_string());

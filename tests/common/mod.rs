@@ -60,6 +60,21 @@ api_base = "http://127.0.0.1:{port}"
         Env { home, work }
     }
 
+    /// Two more accounts, `one` and `two`, each with a config folder of its own, where the fake CLI
+    /// keeps its conversations as the real one does.
+    pub fn two_accounts(&self) -> (PathBuf, PathBuf) {
+        let one = self.home.path().join("acc-one");
+        let two = self.home.path().join("acc-two");
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        let mut config = std::fs::read_to_string(self.home.path().join("config.toml")).unwrap();
+        for (name, folder) in [("one", &one), ("two", &two)] {
+            config.push_str(&format!("\n[[accounts]]\nname = \"{name}\"\nconfig_dir = \"{}\"\nusage_key = \"{name}\"\n", folder.display()));
+        }
+        std::fs::write(self.home.path().join("config.toml"), config).unwrap();
+        (one, two)
+    }
+
     pub fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(CLB);
         c.args(args).env("CLB_HOME", self.home.path()).env_remove("FAKE_CLAUDE_TRUST").stdin(Stdio::null());
@@ -384,3 +399,8 @@ impl FakeTelegram {
     }
 }
 
+/// Where Claude (and the fake CLI) keeps a conversation in an account's config folder.
+pub fn conversation_file(account: &std::path::Path, work: &str, conversation: &str) -> PathBuf {
+    let project: String = work.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    account.join("projects").join(project).join(format!("{conversation}.jsonl"))
+}

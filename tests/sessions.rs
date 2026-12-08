@@ -936,3 +936,137 @@ fn the_fable_limit_is_read_from_claudes_own_usage_screen() {
     assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("not waiting for a prompt"));
     assert_eq!(env.typed().len(), before);
 }
+
+fn wait_screen(env: &Env, id: &str, part: &str) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let screen = env.ok(&["screen", id]);
+        if screen.contains(part) {
+            return screen;
+        }
+        assert!(std::time::Instant::now() < deadline, "{part:?} never showed:\n{screen}");
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+}
+
+/// Wait until clb has settled the move (it does whenever it reads the session).
+fn wait_until(env: &Env, what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        env.ok(&["ls", "--all"]);
+        if done() {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+}
+
+#[test]
+fn a_session_goes_on_under_another_account() {
+    let env = Env::new();
+    let (one, two) = env.two_accounts();
+    let work = env.work_dir();
+    let id = env.start_with(&["new", "-a", "one", "-p", &work, "--name", "the task"], &[]);
+    env.wait_state(&id, "idle");
+    env.ok(&["send", &id, "first step"]);
+    env.wait_result(&id, "echo: first step");
+    let conversation = env.events(&id).iter().find(|e| e["event"] == "SessionStart").unwrap()["payload"]["session_id"].as_str().unwrap().to_string();
+    let original = common::conversation_file(&one, &work, &conversation);
+    let kept = std::fs::read_to_string(&original).unwrap();
+    assert!(kept.contains("first step"), "{kept}");
+
+    // What cannot be done changes nothing.
+    let same = env.run(&["move", &id, "one"]);
+    assert!(String::from_utf8_lossy(&same.stderr).contains("is on one already"));
+    assert!(!env.run(&["move", &id, "nobody"]).status.success());
+    assert!(!env.run(&["move", &id]).status.success(), "the account is needed");
+    assert_eq!(env.state(&id), "idle");
+
+    // Moved while running, by its name: closed, copied, and opened under `two` with the same
+    // conversation, folder and name.
+    let out = env.ok(&["move", "the", "task", "two"]);
+    assert!(out.starts_with("moved as "), "{out}");
+    assert!(out.contains("from one; it was closed first") && out.contains("Copy to … and continue"), "{out}");
+    let moved = out.split_whitespace().nth(2).unwrap().to_string();
+    assert_eq!(env.state(&id), "missing", "the record is replaced, as by a resume");
+    let started = env.started();
+    assert_eq!(started["config_dir"], two.display().to_string().as_str());
+    let args: Vec<String> = started["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+    assert_eq!(args[args.iter().position(|a| a == "--resume").unwrap() + 1], conversation);
+    assert_eq!(env.meta(&moved)["account"], "two");
+    assert_eq!(env.meta(&moved)["cwd"], work.as_str());
+    let copy = common::conversation_file(&two, &work, &conversation);
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), kept, "the whole conversation was copied");
+
+    // Claude asks; clb answers nothing by itself.
+    let typed_before = env.typed().len();
+    let screen = wait_screen(&env, &moved, "This session belongs to another account");
+    assert!(screen.contains("❯ Exit Claude Code"), "{screen}");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(env.typed().len(), typed_before, "nothing was pressed");
+    assert_eq!(env.run(&["send", &moved, "hello"]).status.code(), Some(2), "no text goes into the question");
+    assert_eq!(env.ok(&["choose", &moved, "3"]).trim(), "picked: Copy to you@example.com and continue");
+    wait_screen(&env, &moved, "Copy this session to");
+    assert_eq!(env.ok(&["choose", &moved, "1"]).trim(), "picked: Continue");
+
+    // Claude goes on in a copy of its own, under a new id; clb follows it and takes its copy away.
+    wait_until(&env, "Claude's own copy was never reported", || env.events(&moved).iter().any(|e| e["event"] == "SessionStart" && e["payload"]["source"] == "fork"));
+    let fork = env.events(&moved).iter().find(|e| e["payload"]["source"] == "fork").unwrap()["payload"]["session_id"].as_str().unwrap().to_string();
+    wait_until(&env, "clb's copy is still there", || !copy.exists());
+    assert!(common::conversation_file(&two, &work, &fork).exists());
+    assert_eq!(std::fs::read_to_string(&original).unwrap(), kept, "the first account keeps its own, unchanged");
+    assert!(env.events(&moved).iter().any(|e| e["event"] == "MoveSettled" && e["payload"]["outcome"] == "copied"));
+    env.ok(&["send", &moved, "second step"]);
+    env.wait_result(&moved, "echo: second step");
+    assert_eq!(env.name(&moved), "the task");
+
+    // Ended, and moved back: Claude asks again under `one`. Exit Claude Code: it is not moved, and
+    // the session belongs to `two` again, where it resumes with no question.
+    env.ok(&["close", &moved]);
+    let out = env.ok(&["move", &moved, "one"]);
+    assert!(!out.contains("closed first"), "{out}");
+    let back = out.split_whitespace().nth(2).unwrap().to_string();
+    let copied_back = common::conversation_file(&one, &work, &fork);
+    assert!(copied_back.exists());
+    wait_screen(&env, &back, "This session belongs to another account");
+    assert_eq!(env.ok(&["choose", &back, "1"]).trim(), "picked: Exit Claude Code");
+    wait_until(&env, "the move that did not happen was never undone", || env.meta(&back)["account"] == "two");
+    assert_eq!(env.state(&back), "ended");
+    assert!(!copied_back.exists(), "clb's copy is taken away");
+    assert!(common::conversation_file(&two, &work, &fork).exists());
+    let out = env.ok(&["resume", &back]);
+    let again = out.split_whitespace().nth(2).unwrap().to_string();
+    env.wait_state(&again, "idle");
+    assert_eq!(env.started()["config_dir"], two.display().to_string().as_str());
+    assert!(!env.ok(&["screen", &again]).contains("belongs to another account"));
+    assert_eq!(env.name(&again), "the task");
+
+    // Moved while Claude still asks, then moved on before it was answered: the first move is
+    // undone on the way, so nothing of it is left behind.
+    let out = env.ok(&["move", &again, "one"]);
+    let asking = out.split_whitespace().nth(2).unwrap().to_string();
+    wait_screen(&env, &asking, "This session belongs to another account");
+    let out = env.ok(&["move", &asking, "two"]);
+    let home_again = out.split_whitespace().nth(2).unwrap().to_string();
+    assert!(!out.contains("Copy to"), "back where the conversation is: no copy and no question\n{out}");
+    env.wait_state(&home_again, "idle");
+    assert!(!common::conversation_file(&one, &work, &fork).exists());
+    assert_eq!(env.meta(&home_again)["account"], "two");
+}
+
+#[test]
+fn a_session_that_cannot_be_moved() {
+    let env = Env::new();
+    env.two_accounts();
+    let work = env.work_dir();
+    // A headless session has no screen for Claude's question.
+    let headless = env.start_with(&["new", "-a", "one", "-p", &work, "--headless"], &[]);
+    let refused = env.run(&["move", &headless, "two"]);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("headless session"), "{}", String::from_utf8_lossy(&refused.stderr));
+    // A session that never got as far as a conversation has nothing to move.
+    let broken = env.start_with(&["new", "-a", "one", "-p", &work, "--", "--model", "broken"], &[]);
+    env.wait_state(&broken, "error: claude exited");
+    let nothing = env.run(&["move", &broken, "two"]);
+    assert!(String::from_utf8_lossy(&nothing.stderr).contains("nothing to move"), "{}", String::from_utf8_lossy(&nothing.stderr));
+}

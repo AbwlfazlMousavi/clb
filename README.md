@@ -11,15 +11,19 @@ presses the keys you choose, and closes it when you say so.
 
 - You send every prompt and every key press. clb never starts a turn by itself.
 - You pick the account. The accounts are always listed in the order of the config file. clb never
-  sorts them by usage, never suggests one and never moves work from one account to another.
+  sorts them by usage, never suggests one and never moves work from one account to another by
+  itself: a session goes to another account only when you move it (`clb move`), and Claude then
+  asks you once more.
 - clb never reads, stores or sends a login. It runs `claude` the same way your shell does
   (`CLAUDE_CONFIG_DIR=<folder> claude`) and never calls Anthropic itself. To tell the accounts
   apart, the list of all accounts shows the email and plan that `claude auth status` prints for
   each one; clb keeps neither. Logging in is Claude's own `claude auth login`.
 - The usage numbers are the ones Claude itself reports to a status line, written to files by a
   small status-line script of your own (see "Usage numbers" below). clb only reads those files.
-- Your account settings, hooks and status line are not changed. A session gets a few extra hooks
-  through `--settings`; they only report what happens and cannot decide anything.
+- Your account settings and hooks are not changed. A session gets a few extra hooks through
+  `--settings`; they only report what happens and cannot decide anything. The one exception is the
+  status line of an account clb takes in, put through the usage feed when you use one (see "Usage
+  numbers" below).
 - Your shell's startup file is changed only when you add an account (`clb accounts add`), and only
   between clb's own two marker lines at its end (see "Accounts" below).
 
@@ -114,6 +118,7 @@ clb close <id>                        # end the Claude process (clb close --all 
 clb rm <id>                           # forget a closed session (clb rm --ended: all of them)
 clb rename <id> login work            # give the session a name of your own (no name: Claude's own again)
 clb resume login work                 # open an ended session again: same conversation, folder, account, name
+clb move <id> claude7                 # go on with a session's conversation under another account
 clb mode <id>                         # the next permission mode (auto, manual, accept edits, plan)
 clb model <id> sonnet                 # change the model of a running session (no name: show it)
 clb new -a claude3 -p work --continue # go on with the most recent Claude conversation in that folder
@@ -292,6 +297,29 @@ The closed sessions have their own place everywhere, with Resume and Forget on e
 For a conversation that was not started with clb, start a session in its folder with `--continue`
 (the most recent one) or `--pick` (Claude shows its list; choose with the keys).
 
+### Move a session to another account
+
+For a task that one account started and another should finish, for instance when the first one
+has reached its limit: `clb move <id or name> <account>`, **Move…** on the page (beside
+Terminal), or **Move** on the session's card in the bot. A running session is closed first (a turn
+that is running stops). Claude's record of the conversation is copied into the other account's
+config folder (the conversation, its long tool results and its file history), and the session
+opens there with that conversation, in the same folder, with the same name and flags, in its
+place in the list. The account it came from keeps its own copy.
+
+Claude sees that the conversation was started by another account and asks once what to do. clb
+never answers that question for you; the page and the bot show it with its choices like any other:
+
+- **Copy to … and continue**, then **Continue**: it goes on under the new account
+  (`clb choose <id> 3`, then `clb choose <id> 1`). Claude goes on in a copy of its own, under a
+  new conversation id, and clb removes the copy it made, so the account does not list the
+  conversation twice.
+- **Exit Claude Code**: it is not moved. The session ends and stays with the account it came
+  from, where `clb resume` opens it again with no question. The same happens when a session is
+  closed or moved on before the question is answered.
+
+A headless session cannot be moved: it has no screen for Claude's question.
+
 ### Model and mode
 
 `clb mode <id>` goes to Claude's next permission mode, as Shift+Tab does at the keyboard: auto,
@@ -437,6 +465,7 @@ without its place there):
 | `clb screen`, `clb screen --history` | the live screen; scroll to its top for earlier lines, or **Earlier lines** (up to "all"); **Start / ↑ Earlier / ↓ Later / Latest** for a session in Claude's full-screen mode |
 | `clb result`, `clb cancel`, `clb close`, `clb close --all`, `clb rm` | **Last result**, **Stop turn**, **Close**, **Close all**, **Forget** |
 | `clb rename`, `clb resume` | **Rename** next to the session's name, **Resume** on a closed session |
+| `clb move` | **Move…** beside Terminal: the account to go on under, then Claude's question under the screen |
 | `clb rm`, `clb rm --ended` | **Forget** on a closed session, **Forget all closed sessions** |
 | `clb mode`, `clb model` | **Next mode** and **Change model**, under the session's folder |
 | `clb new --continue`, `clb new --pick` | **Conversation** in the New session form |
@@ -574,7 +603,8 @@ Using the bot. Nothing has to be typed as a command; everything has a button:
   go through everything the session printed.
 - A session's card also has Full result, Stop turn and Close, **Rename** (send the new name as the
   next message; `-` goes back to Claude's own name), **Model** (Claude's list of models, answered
-  with the buttons) and **Next mode**.
+  with the buttons) and **Next mode**, and **Move**: tap another account and the session goes on
+  there; Claude's question about that comes next, with its choices as buttons.
 - **Closed sessions** (in the menu and in Sessions) lists what was closed in the last 30 days.
   Each one has its own **Resume**, **Result** and **Forget** button there, and **Forget all**
   empties the list after a yes.
@@ -623,12 +653,14 @@ you to confirm).
 | `~/.clb/snippets.json` | The saved snippets (mode 0600). |
 | `~/.clb/layout.json` | Your groups and your order of the sessions (mode 0600). |
 | `~/.clb/files/` | Files and pictures put into a message on the page (mode 0700, each file 0600); each is removed after 30 days. |
+| `<account folder>/projects/<folder>/<conversation>.jsonl`, the folder of the same name, `<account folder>/file-history/<conversation>` | Written by `clb move` into the account a session moves to: a copy of the conversation, removed again once Claude has answered for it (see "Move a session to another account"). |
 | `~/.clb/zshrc.before-clb` | Your `~/.zshrc` as it was before `clb accounts add` last wrote a command into it. |
 | `~/.zshrc`, between `# >>> clb accounts >>>` and `# <<< clb accounts <<<` | The shell commands of the accounts `clb accounts add` made. |
 
 A session is denied read and edit access to `~/.clb` (where the bot token is).
 
-Read only: the usage files (`usage_dir`). Never touched: the accounts' `settings.json`,
+Read only: the usage files (`usage_dir`). An account's `settings.json` only when its status line
+is put through the usage feed (with a backup beside it). Never touched: the accounts'
 `.claude.json`, credentials and the Keychain.
 
 ## Tests

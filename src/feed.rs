@@ -90,7 +90,8 @@ fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\"'\"'"))
 }
 
-fn folder_of(config_dir: &str) -> PathBuf {
+/// An account's Claude config folder: its `CLAUDE_CONFIG_DIR`, or `~/.claude` for the default one.
+pub fn folder_of(config_dir: &str) -> PathBuf {
     if config_dir.is_empty() {
         home_dir().join(".claude")
     } else {

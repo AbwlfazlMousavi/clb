@@ -319,4 +319,48 @@ Enter to select · ↑/↓ to navigate · Esc to cancel";
         assert!(read("  12. twelve").choices.is_empty());
         assert!(read("1.5 is a number").choices.is_empty());
     }
+
+    /// Claude's question when it opens a conversation that another account started (a session
+    /// moved with `clb move`), as the CLI draws it (Claude Code 2.1.339).
+    const OTHER_ACCOUNT: &str = "\
+❯ Stop now. Write one note on the board, then stop.
+  Ran 1 shell command
+∷ Interrupted · What should Claude do instead?
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  This session belongs to another account
+
+  Started as    another account
+  Logged in as  me@example.com
+
+  ❯ Exit Claude Code
+    Change login
+    Copy to me@example.com and continue
+
+
+  Enter to confirm · Esc to exit
+";
+
+    const COPY_IT: &str = "\
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Copy this session to me@example.com?
+
+  Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.
+
+    Continue
+  ❯ Go Back
+
+
+  Enter to confirm · Esc to cancel
+";
+
+    #[test]
+    fn the_question_about_a_conversation_from_another_account() {
+        assert!(looks_open(OTHER_ACCOUNT) && looks_open(COPY_IT));
+        let rows = |screen: &str| read(screen).choices.iter().map(|c| (c.key, c.label.clone(), c.selected)).collect::<Vec<_>>();
+        assert_eq!(
+            rows(OTHER_ACCOUNT),
+            [(0, "Exit Claude Code".to_string(), true), (0, "Change login".to_string(), false), (0, "Copy to me@example.com and continue".to_string(), false)]
+        );
+        assert_eq!(rows(COPY_IT), [(0, "Continue".to_string(), false), (0, "Go Back".to_string(), true)]);
+    }
 }

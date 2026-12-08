@@ -139,8 +139,9 @@ const GUIDE: &str = "<b>How to use this bot</b>\n\n\
 <b>While Claude works</b> the message under your prompt shows what it is doing and updates itself. A message you send meanwhile is queued; <i>Send it now</i> makes Claude take it right away (Claude's Ctrl+X Ctrl+S). After a turn, Claude's suggested next prompt comes with a button to send it and one to copy it.\n\n\
 <b>Screen:</b> <i>Earlier</i> and <i>Later</i> go through everything the session printed. A result with a table is drawn as a table.\n\n\
 <b>Workspaces:</b> the sessions of one folder are one workspace. With sessions in more than one folder, the menu has ◀ ▶ to shift between them; it then shows that folder's sessions only.\n\n\
-<b>On a session's card:</b> Screen, Full result, Stop turn, Close, Rename, Model, Next mode.\n\n\
+<b>On a session's card:</b> Screen, Full result, Stop turn, Close, Rename, Model, Next mode, Move.\n\n\
 <b>Closed sessions</b> are kept for 30 days: Resume opens one again, Forget removes it.\n\n\
+<b>Move</b> (on a session's card) goes on with its conversation under another account, for instance when this one has reached its limit: tap the account. A running session is closed first. It opens there in the same folder, with the same name, and Claude asks once whether to go on with it under that account: tap “Copy to … and continue”, then “Continue”. “Exit Claude Code” leaves it where it was.\n\n\
 <b>Accounts</b> shows each account's usage. <i>All accounts</i> lists every Claude account on the Mac with its command, folder and login: tap one to show or hide it in clb (hidden: no card and not offered for new sessions; its running sessions go on). <i>New account</i> makes one with its own folder and shell command (claude7); its login opens in a Terminal window on the Mac.\n\n\
 <b>Lock</b> (in the menu) makes the bot ignore everything until you unlock it on the Mac.";
 
@@ -1246,6 +1247,15 @@ impl Bot {
                 self.resume(at, &p.sid);
                 String::new()
             }
+            // Move: which account, then the move itself.
+            "mv" => {
+                self.move_menu(at, &p.sid);
+                String::new()
+            }
+            "mvt" => {
+                self.move_session(at, &p.sid, &p.arg);
+                String::new()
+            }
             "fa" => {
                 let rows: Rows = vec![vec![btn("Yes, forget all", "fay", "", ""), btn("No", "le", "", "")]];
                 self.show(at, "Forget every closed session? They can then no longer be resumed from here.", &rows);
@@ -1474,6 +1484,65 @@ impl Bot {
         }
     }
 
+    /// The accounts a session can go on under: shown in clb, not its own, and not one that runs
+    /// headless only (Claude's question about the move needs a screen).
+    fn move_menu(&mut self, at: Option<i64>, sid: &str) {
+        let Some(v) = self.view(sid) else {
+            self.show(at, "That session no longer exists.", &vec![vec![btn("Sessions", "ls", "", "")]]);
+            return;
+        };
+        let now = now_secs();
+        let others: Vec<(String, String)> = self
+            .ctx
+            .cfg
+            .shown()
+            .filter(|a| a.name != v.meta.account && !a.headless)
+            .map(|a| (a.name.clone(), crate::limits::usage_of(&self.ctx, a, now).short()))
+            .collect();
+        let mut rows: Rows = Vec::new();
+        for pair in others.chunks(2) {
+            rows.push(pair.iter().map(|(name, short)| btn(&format!("{name} · {short}"), "mvt", sid, name)).collect());
+        }
+        rows.push(vec![btn("Cancel", "s", sid, "")]);
+        let text = if others.is_empty() {
+            format!("There is no other account to move <b>{}</b> to.", escape(&v.tag()))
+        } else {
+            format!(
+                "Move <b>{}</b> to which account?\n\nIt goes on there with the same conversation, in the same folder, with the same name.{} \
+                 Claude then asks once whether to go on with it under that account: tap “Copy to … and continue”, then “Continue”.",
+                escape(&v.tag()),
+                if v.alive { " It is closed first: a turn that is running stops." } else { "" }
+            )
+        };
+        self.show(at, &text, &rows);
+    }
+
+    fn move_session(&mut self, at: Option<i64>, sid: &str, account: &str) {
+        match crate::transfer::move_to(&self.ctx, sid, account, "telegram", false) {
+            Ok(moved) => {
+                eprintln!("moved session {sid} to {account} as {}", moved.meta.id);
+                let id = moved.meta.id.clone();
+                self.focus = Some((id.clone(), Instant::now()));
+                self.alive.insert(id.clone());
+                self.flagged.insert(id.clone());
+                let tag = self.view(&id).map(|v| v.tag()).unwrap_or_else(|| moved.meta.tag());
+                let rows: Rows = vec![vec![btn("Screen", "sc", &id, ""), btn("Session", "s", &id, "")]];
+                let shown = self.show(at, &format!("Moved from {} to <b>{}</b>. It is now the focused session.", escape(&moved.from), escape(&tag)), &rows);
+                self.remember(shown, &id);
+                let note = if moved.asks {
+                    "Claude asks whether to go on with this conversation under this account: tap “Copy to … and continue”, then “Continue”."
+                } else {
+                    "This is the moved session."
+                };
+                self.later(3500, &id, note, None);
+            }
+            Err(e) => {
+                let rows: Rows = vec![vec![btn("Session", "s", sid, ""), btn("Sessions", "ls", "", "")]];
+                self.show(at, &format!("Not moved: {}", escape(&e.to_string())), &rows);
+            }
+        }
+    }
+
     fn card(&mut self, at: Option<i64>, sid: &str) {
         let Some(v) = self.view(sid) else {
             self.show(at, "That session no longer exists.", &vec![vec![btn("Sessions", "ls", "", "")]]);
@@ -1517,17 +1586,26 @@ impl Bot {
             text.push_str("\n\n<i>Messages go here.</i>");
         }
         let mut rows: Rows = Vec::new();
+        // It can go on under another account (`clb move`).
+        let movable = !v.meta.headless && v.resume_id().is_some();
         if v.alive || self.ctx.tmux().has_session(&v.meta.tmux_name()) {
             rows.push(vec![btn("Screen", "sc", sid, ""), btn("/ Commands", "hc", sid, ""), btn("@ Files", "hf", sid, "")]);
             rows.push(vec![btn("Full result", "fr", sid, ""), btn("Stop turn", "cx", sid, ""), btn("Close", "cl", sid, "")]);
             if v.alive {
-                rows.push(vec![btn("Model", "ml", sid, ""), btn("Next mode", "md", sid, "")]);
+                let mut row = vec![btn("Model", "ml", sid, ""), btn("Next mode", "md", sid, "")];
+                if movable {
+                    row.push(btn("Move", "mv", sid, ""));
+                }
+                rows.push(row);
             }
         } else {
             // An ended session: read its result, open it again, or forget it.
             let mut row = vec![btn("Full result", "fr", sid, "")];
             if v.resume_id().is_some() {
                 row.insert(0, btn("Resume", "rs", sid, ""));
+            }
+            if movable {
+                row.push(btn("Move", "mv", sid, ""));
             }
             row.push(btn("Forget", "fg", sid, ""));
             rows.push(row);

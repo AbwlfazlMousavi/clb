@@ -5,7 +5,7 @@ use crate::accounts::SCRUB;
 use crate::config::{write_private, Ctx};
 use crate::journal;
 use crate::registry;
-use crate::state::SessionMeta;
+use crate::state::{SessionMeta, SessionView};
 use crate::util::{now_secs, shell_quote};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Map, Value};
@@ -333,6 +333,15 @@ pub fn resume(ctx: &Ctx, id: &str, origin: &str, allow_risky: bool) -> Result<Se
     if old.alive {
         bail!("session {id} is still running; open it instead of resuming it");
     }
+    let account = old.meta.account.clone();
+    reopen(ctx, &old, &account, origin, allow_risky)
+}
+
+/// Open an ended session's conversation again under an account (its own, or the one it is moved
+/// to, see `transfer`): in the same folder, with the same name and flags, in its place in the
+/// list. The ended session's record is replaced by the new one.
+pub fn reopen(ctx: &Ctx, old: &SessionView, account: &str, origin: &str, allow_risky: bool) -> Result<SessionMeta> {
+    let id = &old.meta.id;
     let Some(conversation) = old.resume_id() else {
         bail!("session {id} never got as far as a Claude conversation, so there is nothing to resume");
     };
@@ -345,7 +354,7 @@ pub fn resume(ctx: &Ctx, id: &str, origin: &str, allow_risky: bool) -> Result<Se
     let meta = launch(
         ctx,
         // A headless session comes back headless: its account may pay for nothing else.
-        NewSession { account: &old.meta.account, path: &path, name: name.as_deref(), claude_args: &flags, origin, allow_risky, headless: old.meta.headless, prompt: None },
+        NewSession { account, path: &path, name: name.as_deref(), claude_args: &flags, origin, allow_risky, headless: old.meta.headless, prompt: None },
     )?;
     let dir = ctx.paths.session_dir(&meta.id);
     // Claude's own name is shown at once, before Claude has drawn its title again.

@@ -115,6 +115,12 @@ impl Cache {
             entry.offset = offset;
             for event in events {
                 entry.fold.apply(&event);
+                // A move that did not happen gave the session back to the account it came from.
+                if event.src == "clb" && event.event == "MoveSettled" {
+                    if let Some(meta) = load_meta(&dir) {
+                        entry.meta = meta;
+                    }
+                }
                 fresh.push((id.clone(), event));
             }
         }
@@ -126,6 +132,9 @@ impl Cache {
                 let pane = panes.get(&entry.meta.tmux_name());
                 sync_title(&ctx.paths.session_dir(id), &mut entry.fold, pane);
                 sync_seen(ctx, &ctx.paths.session_dir(id), &entry.meta, &mut entry.fold, pane);
+                if entry.fold.moved.is_some() {
+                    crate::transfer::settle(ctx, &mut entry.meta, &mut entry.fold, pane);
+                }
             }
         }
         fresh
@@ -188,7 +197,7 @@ pub fn get(ctx: &Ctx, id: &str) -> Result<SessionView> {
         bail!("{id:?} is not a session id");
     }
     let dir = ctx.paths.session_dir(id);
-    let meta = load_meta(&dir).ok_or_else(|| anyhow!("no session with id {id}"))?;
+    let mut meta = load_meta(&dir).ok_or_else(|| anyhow!("no session with id {id}"))?;
     let mut fold = Fold::for_meta(&meta);
     for event in journal::read_all(&dir) {
         fold.apply(&event);
@@ -197,6 +206,9 @@ pub fn get(ctx: &Ctx, id: &str) -> Result<SessionView> {
     let pane = panes.get(&meta.tmux_name());
     sync_title(&dir, &mut fold, pane);
     sync_seen(ctx, &dir, &meta, &mut fold, pane);
+    if fold.moved.is_some() {
+        crate::transfer::settle(ctx, &mut meta, &mut fold, pane);
+    }
     Ok(state::view(&meta, &fold, pane, now_secs()))
 }
 

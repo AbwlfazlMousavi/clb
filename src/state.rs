@@ -113,6 +113,23 @@ pub struct Fold {
     given_synced: bool,
     /// A headless session: its runner reports the state (`src: "run"`), the hooks only add facts.
     pub headless: bool,
+    /// This session was moved here from another account and Claude's question about it is not
+    /// settled yet (see `transfer`).
+    pub moved: Option<PendingMove>,
+}
+
+/// A move to this session's account that is not settled yet: clb copied the conversation into
+/// the account's folder, and Claude asks whether to go on with it there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PendingMove {
+    /// The Claude conversation that was copied.
+    pub conversation: String,
+    /// The account it came from, and that account's config folder (as in `SessionMeta`).
+    pub from: String,
+    pub from_config_dir: String,
+    /// What clb made in this account's folder: the conversation's file, the folder of the same
+    /// name beside it, its file history.
+    pub copied: Vec<String>,
 }
 
 fn tool_summary(payload: &Value) -> String {
@@ -341,6 +358,22 @@ impl Fold {
                     self.dialog_seq += 1;
                 }
             }
+            // Moved here from another account: the copy clb made waits for Claude's question.
+            ("clb", "Moved") => {
+                let copied: Vec<String> = e
+                    .payload
+                    .get("copied")
+                    .and_then(Value::as_array)
+                    .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                    .unwrap_or_default();
+                self.moved = (!copied.is_empty()).then(|| PendingMove {
+                    conversation: e.str("conversation").unwrap_or("").to_string(),
+                    from: e.str("from").unwrap_or("").to_string(),
+                    from_config_dir: e.str("from_config_dir").unwrap_or("").to_string(),
+                    copied,
+                });
+            }
+            ("clb", "MoveSettled") => self.moved = None,
             // The permission mode was changed through clb (Shift+Tab), and this is what the screen said.
             ("clb", "Mode") => {
                 if let Some(mode) = e.str("mode") {

@@ -34,6 +34,7 @@ Examples:
   clb close k3f9                       end the Claude process
   clb rename k3f9 login work           give the session a name of your own
   clb resume login work                open an ended session again
+  clb move k3f9 claude7                go on with a session's conversation under another account
   clb mode k3f9                        go to the next permission mode (auto, manual, accept edits, plan)
   clb model k3f9 sonnet                change the model of a running session
 
@@ -179,6 +180,29 @@ Examples:
 A session is listed under the name Claude itself gives it, until you give it one. A running
 session is also renamed inside Claude (with Claude's own /rename), so Claude's list of
 conversations and `claude --resume` know the same name. A name is one line, at most 60 characters.";
+
+const MOVE_HELP: &str = "\
+Examples:
+  clb move k3f9 claude7              go on with this session under claude7
+  clb move login work claude7        by its name (the last word is the account)
+  clb move k3f9 claude7 --attach     and open it in this terminal
+
+For a task that one account started and another should finish, for instance when the first
+one has reached its limit. A running session is closed first (a turn that is running stops).
+Claude's record of the conversation is copied into the other account's config folder, and the
+session opens there with that conversation, in the same folder, with the same name and flags,
+in its place in the list. The account it came from keeps its own copy.
+
+Claude sees that the conversation was started by another account and asks once what to do;
+clb leaves that question to you, on the session's screen (the page and the bot show it with
+its choices):
+  \"Copy to … and continue\", then \"Continue\"    it goes on under this account
+                                              (clb choose <id> 3, then clb choose <id> 1)
+  \"Exit Claude Code\"                          it is not moved: the session ends and stays
+                                              with the account it came from
+Then clb removes its own copy: Claude goes on in a copy of its own, under a new conversation id.
+Moving it back later works the same way. A headless session cannot be moved: it has no screen
+for Claude's question.";
 
 const RESUME_HELP: &str = "\
 Examples:
@@ -562,6 +586,16 @@ enum Cmd {
     Resume {
         /// The ended session: its id, the start of its id, or its name (several words are joined)
         session: Vec<String>,
+        /// Open the session in this terminal right away
+        #[arg(long)]
+        attach: bool,
+    },
+    /// Go on with a session's conversation under another account
+    #[command(after_help = MOVE_HELP)]
+    Move {
+        /// The session (its id, the start of its id, or its name), then the account to go on under
+        #[arg(required = true, num_args = 2.., value_names = ["SESSION", "ACCOUNT"])]
+        words: Vec<String>,
         /// Open the session in this terminal right away
         #[arg(long)]
         attach: bool,
@@ -1114,6 +1148,22 @@ fn run(cli: Cli) -> Result<i32> {
                 return attach_session(&ctx, &meta.id);
             }
             println!("open it with: clb attach {}", meta.id);
+            Ok(0)
+        }
+        Cmd::Move { words, attach } => {
+            let (account, session) = words.split_last().expect("clap asks for two words at least");
+            let id = registry::resolve(&ctx, &session.join(" "))?;
+            let moved = crate::transfer::move_to(&ctx, &id, account, "local", true)?;
+            let view = registry::get(&ctx, &moved.meta.id)?;
+            println!("moved as {} in {}", view.tag(), short_path(Path::new(&moved.meta.cwd)));
+            println!("from {}{}", moved.from, if moved.was_running { "; it was closed first" } else { "" });
+            if moved.asks {
+                println!("{}", crate::transfer::question_note(&moved.meta.id));
+            }
+            if attach {
+                return attach_session(&ctx, &moved.meta.id);
+            }
+            println!("open it with: clb attach {}", moved.meta.id);
             Ok(0)
         }
         Cmd::Folder { action } => match action.unwrap_or(FolderCmd::Ls) {

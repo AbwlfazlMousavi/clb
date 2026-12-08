@@ -40,6 +40,7 @@ pub mod state;
 pub mod table;
 pub mod telegram;
 pub mod tmux;
+pub mod transfer;
 pub mod tui;
 pub mod usage;
 pub mod util;

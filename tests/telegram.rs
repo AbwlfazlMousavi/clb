@@ -1200,3 +1200,60 @@ fn every_account_in_the_bot() {
     tg.press(&button(&ask, "Create work"));
     tg.wait_text(mark, "Not added: there is already an account named work");
 }
+
+#[test]
+fn a_session_moved_to_another_account_in_the_bot() {
+    let tg = FakeTelegram::start();
+    let env = Env::with(tg.port, 3);
+    env.two_accounts();
+    let id = env.start_with(&["new", "-a", "one", "-p", &env.work_dir()], &[]);
+    env.wait_state(&id, "idle");
+    env.ok(&["send", &id, "a step"]);
+    env.wait_result(&id, "echo: a step");
+    let _service = serve(&env);
+    tg.wait_text(0, "is running on the Mac");
+
+    // The card has Move; it asks which account, offering the others only.
+    let mark = tg.mark();
+    tg.press(&format!("s|{id}|0|"));
+    let (_, card) = tg.wait_text(mark, "Messages go here.");
+    assert_eq!(button(&card, "Move"), format!("mv|{id}|0|"));
+    let mark = tg.mark();
+    tg.press(&format!("mv|{id}|0|"));
+    let (_, menu) = tg.wait_text(mark, "to which account?");
+    assert!(menu["text"].as_str().unwrap().contains("It is closed first"), "{}", menu["text"]);
+    let labels: Vec<String> =
+        menu["reply_markup"]["inline_keyboard"].as_array().unwrap().iter().flat_map(|row| row.as_array().unwrap().iter().map(|b| b["text"].as_str().unwrap().to_string())).collect();
+    assert!(labels.iter().any(|l| l.starts_with("two ·")) && labels.iter().any(|l| l.starts_with("main ·")), "{labels:?}");
+    assert!(!labels.iter().any(|l| l.starts_with("one ·")), "not its own account: {labels:?}");
+    assert_eq!(button(&menu, "two ·"), format!("mvt|{id}|0|two"));
+
+    // Moved: the screen with Claude's question follows, with its choices as buttons.
+    let mark = tg.mark();
+    tg.press(&format!("mvt|{id}|0|two"));
+    let (_, done) = tg.wait_text(mark, "Moved from one to <b>");
+    let moved = button(&done, "Screen").split('|').nth(1).unwrap().to_string();
+    assert_eq!(env.meta(&moved)["account"], "two");
+    let (_, asked) = tg.wait_text(mark, "This session belongs to another account");
+    tg.press(&button(&asked, "Copy to you@example.com and continue"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let sure = loop {
+        let mark = tg.mark();
+        tg.press(&format!("sc|{moved}|0|"));
+        let (_, screen) = tg.wait_text(mark, "</b>");
+        if screen["text"].as_str().unwrap_or("").contains("Copy this session to") {
+            break screen;
+        }
+        assert!(std::time::Instant::now() < deadline, "the second question never showed: {}", screen["text"]);
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    tg.press(&button(&sure, "Continue"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !env.events(&moved).iter().any(|e| e["event"] == "SessionStart" && e["payload"]["source"] == "fork") {
+        assert!(std::time::Instant::now() < deadline, "Claude never went on in its own copy");
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    env.ok(&["send", &moved, "next step"]);
+    env.wait_result(&moved, "echo: next step");
+}
+

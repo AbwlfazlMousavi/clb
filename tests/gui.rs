@@ -1450,3 +1450,66 @@ fn an_api_accounts_spending_and_credit_through_the_page() {
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(env.home.path().join("credit.json")).unwrap().permissions().mode() & 0o777, 0o600);
 }
+
+/// The choices of the dialog on a session's screen, once they are these.
+fn wait_choices(page: &Page, id: &str, labels: &[&str]) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let screen = page.ok("screen", json!({"id": id}));
+        let shown: Vec<String> =
+            screen["dialog"]["choices"].as_array().map(|c| c.iter().map(|c| c["label"].as_str().unwrap().to_string()).collect()).unwrap_or_default();
+        if shown == labels {
+            return screen["bind"].as_u64().unwrap();
+        }
+        assert!(Instant::now() < deadline, "the choices are {shown:?}, expected {labels:?}:\n{}", screen["text"]);
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+#[test]
+fn a_session_moved_to_another_account_through_the_page() {
+    let env = Env::new();
+    let (one, two) = env.two_accounts();
+    let work = env.work_dir();
+    let id = env.start_with(&["new", "-a", "one", "-p", &work], &[]);
+    env.wait_state(&id, "idle");
+    env.ok(&["send", &id, "a step"]);
+    env.wait_result(&id, "echo: a step");
+    let headless = env.start_with(&["new", "-a", "one", "-p", &work, "--headless"], &[]);
+    let page = Page::start(&env);
+    assert_eq!(page.session(&id)["movable"], true);
+    assert_eq!(page.session(&headless)["movable"], false, "a headless session has no screen for Claude's question");
+
+    // The account is asked for, and one it cannot go to moves nothing.
+    assert_eq!(page.api("move", json!({"id": id})).0, 400);
+    let (status, same) = page.api("move", json!({"id": id, "account": "one"}));
+    assert!(status == 400 && same["error"].as_str().unwrap().contains("is on one already"), "{same}");
+    let (status, _) = page.api("move", json!({"id": headless, "account": "two"}));
+    assert_eq!(status, 400);
+    assert_eq!(page.session(&id)["kind"], "idle");
+
+    let made = page.ok("move", json!({"id": id, "account": "two"}));
+    assert_eq!(made["from"], "one");
+    assert_eq!(made["account"], "two");
+    assert_eq!(made["closed"], true);
+    assert_eq!(made["asks"], true);
+    let moved = made["id"].as_str().unwrap().to_string();
+    assert_eq!(page.session(&moved)["account"], "two");
+
+    // Claude's question is on the page with its own choices, picked like those of any dialog.
+    let bind = wait_choices(&page, &moved, &["Exit Claude Code", "Change login", "Copy to you@example.com and continue"]);
+    page.ok("choose", json!({"id": moved, "number": 3, "label": "Copy to you@example.com and continue", "bind": bind}));
+    let bind = wait_choices(&page, &moved, &["Continue", "Go Back"]);
+    page.ok("choose", json!({"id": moved, "number": 1, "label": "Continue", "bind": bind}));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !env.events(&moved).iter().any(|e| e["event"] == "MoveSettled") {
+        assert!(Instant::now() < deadline, "the move was never settled");
+        page.ok("state", json!({}));
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let conversation = env.events(&moved).iter().find(|e| e["event"] == "Moved").unwrap()["payload"]["conversation"].as_str().unwrap().to_string();
+    assert!(!common::conversation_file(&two, &work, &conversation).exists(), "clb's copy is taken away");
+    assert!(common::conversation_file(&one, &work, &conversation).exists(), "the first account keeps its own");
+    page.ok("send", json!({"id": moved, "text": "next step"}));
+    env.wait_result(&moved, "echo: next step");
+}
