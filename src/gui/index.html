@@ -38,11 +38,11 @@
       <h2 id="sessions-title">Sessions</h2>
       <button id="btn-close-all" type="button" class="small danger" hidden>Close all</button>
     </div>
-    <div id="workspaces" class="workspaces" role="tablist" aria-label="Workspaces: the sessions of one folder" hidden></div>
+    <div id="workspaces" class="workspaces" role="tablist" aria-label="Workspaces: the sessions of one folder, or of a group of your own" hidden></div>
     <ul id="sessions" class="sessions"></ul>
     <p id="no-sessions" class="hint" hidden>No sessions yet.</p>
 
-    <details id="ended-box" hidden open>
+    <details id="ended-box" hidden>
       <summary>Closed sessions <span id="ended-count" class="count"></span></summary>
       <ul id="ended" class="sessions"></ul>
       <button id="btn-forget-ended" type="button" class="small danger">Forget all closed sessions</button>
@@ -75,7 +75,12 @@
         <button id="btn-forget" type="button" hidden>Forget</button>
       </div>
     </div>
-    <div id="p-path" class="path"></div>
+    <div class="path-row">
+      <div id="p-path" class="path"></div>
+      <label class="place" for="p-group" title="The workspace this session is shown in: its folder's, or a group of your own">Workspace
+        <select id="p-group"></select>
+      </label>
+    </div>
     <div id="p-named" class="visually-hidden"></div>
     <div id="p-run" class="run">
       <span id="p-model"></span>
@@ -202,6 +207,21 @@
     <div class="dialog-actions">
       <button id="snippet-close" type="button">Close</button>
       <button id="snippet-save" class="primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-group" aria-labelledby="group-title">
+  <form id="form-group" method="dialog">
+    <h2 id="group-title">New group</h2>
+    <p class="hint">A group is a workspace of your own: put any sessions into it, from any folder, by dragging them onto it. A session in a group is shown there, not in its folder's workspace.</p>
+    <label for="group-name">Name</label>
+    <input id="group-name" type="text" autocomplete="off" maxlength="40" dir="auto">
+    <p id="group-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button id="group-drop" type="button" class="danger" hidden>Remove the group</button>
+      <button id="group-cancel" type="button">Cancel</button>
+      <button id="group-save" class="primary" type="submit">Save</button>
     </div>
   </form>
 </dialog>
@@ -377,6 +397,7 @@
     <p>Choose a session on the left. Write in the box under its screen. <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> starts a new line.</p>
     <p>The text is typed into the real Claude CLI, so every Claude command works: <code>/compact</code>, <code>/model</code>, <code>/usage</code>, <code>/clear</code> and the rest. A line that starts with <code>!</code> runs as a shell command, as in the CLI.</p>
     <p>If Claude is busy, your message is queued and taken after the current step.</p>
+    <p>As in a terminal, <kbd>↑</kbd> in the box (on its first line) brings back the last prompt or <code>/command</code> you sent to this session, <kbd>↑</kbd> again the one before, and <kbd>↓</kbd> goes forward again, past the newest to what you were writing. It has what was sent from here, from the bot, with <code>clb send</code> or in the session's own window, and it comes along when you resume the session.</p>
 
     <h3>Claude's own hints for / and @</h3>
     <p>While you write a word that starts with <code>/</code> (a command) or <code>@</code> (a file or folder), anywhere in your text, a list appears above the text box. You can ignore it and keep writing; choosing from it puts the choice into your text in place of that word. It is the list Claude itself shows in its input box: its commands, your own commands and skills, and the files and folders it finds. <kbd>↓</kbd> and <kbd>↑</kbd> move through it, <kbd>Tab</kbd> takes the marked one (or the first), a click takes that one, <kbd>Esc</kbd> hides it. Choosing a folder shows what is inside it. Claude shows a few rows at a time and scrolls with the down arrow: the row <b>More…</b> reads further down its list (up to 15), and typing more letters narrows it down.</p>
@@ -419,6 +440,8 @@
 
     <h3>Workspaces</h3>
     <p>The sessions that run in the same folder are one workspace, named after the folder (or the name it was saved under). When sessions run in more than one folder, a switch appears above the list: <b>All</b> and one entry per folder, each with its number of running sessions. Choosing one shows that folder's sessions only, goes back to the session you last used there, and puts its folder into the New session form.</p>
+    <p><b>Groups</b> are workspaces of your own, marked with a small square and shown first. <b>+ Group</b> makes one; <b>✎</b> renames or removes it (its sessions go back to their folders; none is closed). Drag a session's card onto a group to put it in, from any folder, or onto its own folder to take it out again; or choose under <b>Workspace</b>, next to the session's folder. A session in a group is shown there only, also after it is resumed. A new session started while a group is chosen goes into it.</p>
+    <p><b>Your own order:</b> drag a card up or down the list (on a touch screen, hold it a moment first; <kbd>Esc</kbd> while dragging puts it back), or press <kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>Alt</kbd>+<kbd>↓</kbd> on a card. The order is kept. <b>Closed sessions</b> is folded until you open it, and stays as you leave it.</p>
 
     <h3>Answer a dialog</h3>
     <p>When Claude asks for permission or asks a question, the session shows <b>waiting</b> and the dialog is on the screen. Answer with the keys under the screen: a number picks that option, the arrows move, <b>Enter</b> confirms, <b>Esc</b> declines.</p>

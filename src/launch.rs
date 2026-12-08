@@ -353,6 +353,16 @@ pub fn resume(ctx: &Ctx, id: &str, origin: &str, allow_risky: bool) -> Result<Se
         let _ = journal::append(&dir, "clb", "Title", json!({"title": old.name}));
     }
     let _ = journal::append(&dir, "clb", "Resumed", json!({"origin": origin, "from": old.meta.id}));
+    // What was sent to it can be gone back through again (↑ in the page's message box), and it
+    // keeps its group and its place in the list.
+    let prompts: Vec<String> = crate::prompts::of(&ctx.paths.session_dir(&old.meta.id)).into_iter().rev().collect();
+    if !prompts.is_empty() {
+        let _ = journal::append(&dir, "clb", "History", json!({"prompts": prompts}));
+    }
+    let _ = crate::layout::edit(&ctx.paths.home, |l| {
+        l.replace(&old.meta.id, &meta.id);
+        Ok(())
+    });
     // A pane that stayed on screen after an error is closed with its record.
     let tmux = ctx.tmux();
     if tmux.has_session(&old.meta.tmux_name()) {

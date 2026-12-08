@@ -122,22 +122,38 @@ impl Drop for InputLock {
 /// Type `text` into the session and press Enter, as if it was typed at the keyboard.
 /// `force` skips the dialog check (for when the user has looked at the screen and wants it anyway).
 pub fn send_text(ctx: &Ctx, id: &str, text: &str, origin: &str, force: bool) -> Result<Sent> {
-    send(ctx, id, &[Part::Text(text.to_string())], origin, force, false)
+    send(ctx, id, &[Part::Text(text.to_string())], origin, force, false, false)
+}
+
+/// A command that clb itself types for a button or a check (`/rename …`, `/model …`, `/usage`):
+/// the same as `send_text`, but written down as clb's, so it is not among the prompts the user
+/// goes back through (`prompts`).
+pub fn send_command(ctx: &Ctx, id: &str, command: &str, origin: &str) -> Result<Sent> {
+    send(ctx, id, &[Part::Text(command.to_string())], origin, false, false, true)
 }
 
 /// A message with images in it (`Part::Image`), with Enter or, with `now`, Claude's "send now" keys.
 pub fn send_parts(ctx: &Ctx, id: &str, parts: &[Part], origin: &str, force: bool, now: bool) -> Result<Sent> {
-    send(ctx, id, parts, origin, force, now)
+    send(ctx, id, parts, origin, force, now, false)
 }
 
 /// The same, but sent with Claude's "send now" keys (Ctrl+X Ctrl+S) instead of Enter: while Claude
 /// is working the text is not queued behind the running step. Claude takes it, and anything that
 /// was queued before, right away. When nothing is running it is the same as Enter.
 pub fn send_text_now(ctx: &Ctx, id: &str, text: &str, origin: &str, force: bool) -> Result<Sent> {
-    send(ctx, id, &[Part::Text(text.to_string())], origin, force, true)
+    send(ctx, id, &[Part::Text(text.to_string())], origin, force, true, false)
 }
 
-fn send(ctx: &Ctx, id: &str, parts: &[Part], origin: &str, force: bool, now: bool) -> Result<Sent> {
+/// What a send writes down. `by_clb`: a command clb typed itself (see `send_command`).
+fn sent_event(ctx: &Ctx, text: &str, origin: &str, now: bool, by_clb: bool) -> serde_json::Value {
+    let mut event = json!({"origin": origin, "chars": text.chars().count(), "text": truncate(&crate::snippets::redact(&ctx.paths.home, text), 2000), "now": now});
+    if by_clb {
+        event["by"] = json!("clb");
+    }
+    event
+}
+
+fn send(ctx: &Ctx, id: &str, parts: &[Part], origin: &str, force: bool, now: bool, by_clb: bool) -> Result<Sent> {
     let dir = ctx.paths.session_dir(id);
     let view = registry::get(ctx, id)?;
     if !view.alive {
@@ -166,7 +182,7 @@ fn send(ctx: &Ctx, id: &str, parts: &[Part], origin: &str, force: bool, now: boo
         return Err(DialogOpen(why).into());
     }
     if view.meta.headless {
-        return send_headless(ctx, &dir, &view, &parts, &text, origin, now);
+        return send_headless(ctx, &dir, &view, &parts, &text, origin, now, by_clb);
     }
 
     let tmux = ctx.tmux();
@@ -222,12 +238,7 @@ fn send(ctx: &Ctx, id: &str, parts: &[Part], origin: &str, force: bool, now: boo
         }
     }
     tmux.send_keys(&name, if now { &["C-x", "C-s"] } else { &["Enter"] })?;
-    journal::append(
-        &dir,
-        "clb",
-        "Send",
-        json!({"origin": origin, "chars": text.chars().count(), "text": truncate(&crate::snippets::redact(&ctx.paths.home, &text), 2000), "now": now}),
-    )?;
+    journal::append(&dir, "clb", "Send", sent_event(ctx, &text, origin, now, by_clb))?;
 
     let queued = !now && view.status == Status::Busy;
     let confirmed = if matches!(view.status, Status::Idle | Status::Background(_)) && !command {
@@ -259,19 +270,15 @@ pub fn wait_for(dir: &Path, offset: u64, started: u64, ms: u64, wanted: impl Fn(
 
 /// A message for a headless session: handed to its runner, which gives it to Claude. While Claude
 /// is working it waits, and Claude takes it when it can; `now` changes nothing there.
-fn send_headless(ctx: &Ctx, dir: &Path, view: &crate::state::SessionView, parts: &[Part], text: &str, origin: &str, now: bool) -> Result<Sent> {
+#[allow(clippy::too_many_arguments)]
+fn send_headless(ctx: &Ctx, dir: &Path, view: &crate::state::SessionView, parts: &[Part], text: &str, origin: &str, now: bool, by_clb: bool) -> Result<Sent> {
     if text.starts_with('!') {
         bail!("a `!` shell line only works in an interactive session; ask Claude to run the command instead");
     }
     let before = journal::len(dir);
     let started = now_ms();
     crate::headless::post(dir, json!({"prompt": crate::headless::parts_json(parts)}))?;
-    journal::append(
-        dir,
-        "clb",
-        "Send",
-        json!({"origin": origin, "chars": text.chars().count(), "text": truncate(&crate::snippets::redact(&ctx.paths.home, text), 2000), "now": now}),
-    )?;
+    journal::append(dir, "clb", "Send", sent_event(ctx, text, origin, now, by_clb))?;
     let command = text.starts_with('/');
     let queued = view.status == Status::Busy || view.status.is_waiting();
     let confirmed = (!queued && !command).then(|| wait_for_submit(dir, before, started));

@@ -47,6 +47,9 @@
     follow: true,        // keep the bottom of the screen in view
     logins: {},          // account name -> logged in? (from the last check)
     blocks: new Map(),   // mark in the message box ("[Image #1]", …) -> what it stands for
+    dragging: false,     // a card is being dragged: the list is not drawn again meanwhile
+    orderWanted: null,   // the order just dragged into, until the server's list says the same
+    orderWantedAt: 0,
   };
   try { view.selected = sessionStorage.getItem('clb-selected') || ''; } catch (e) { /* ignore */ }
   try { view.workspace = sessionStorage.getItem('clb-workspace') || ''; } catch (e) { /* ignore */ }
@@ -206,7 +209,16 @@
   // Each folder (workspace) has a colour of its own: the line on its sessions' cards, the folder's
   // name on them, and its entry in the switch above the list.
   const spaceOf = (key) => (view.data.workspaces || []).find((w) => w.key === key);
-  const spaceColour = (key) => 'ws-' + (Math.max(0, (view.data.workspaces || []).findIndex((w) => w.key === key)) % 8);
+  // A folder's colour by its place among the folders, so that making a group changes none of
+  // them; the groups take the colours after the folders'.
+  const spaceColour = (key) => {
+    const all = view.data.workspaces || [];
+    const folders = all.filter((w) => !w.group);
+    const groups = all.filter((w) => w.group);
+    const at = folders.findIndex((w) => w.key === key);
+    const n = at >= 0 ? at : folders.length + Math.max(0, groups.findIndex((w) => w.key === key));
+    return 'ws-' + (n % 8);
+  };
 
   // Each account has a colour of its own; a session's account tag carries the same one.
   const accountColour = (name) => 'acc-' + (Math.max(0, view.data.accounts.findIndex((a) => a.name === name)) % 8);
@@ -428,12 +440,18 @@
       model.title = s.model;
       meta.append(model);
     }
-    // Its folder, by name, in the folder's colour. With one workspace chosen every card is in the
-    // same folder, so the line on the card says it all.
+    // Its workspace, by name, in its colour: its folder, or the group it was put in. With one
+    // folder chosen every card is in it, so the line on the card says it all; in a group the
+    // cards come from different folders, so each names its own.
     const space = spaceOf(s.workspace);
+    const chosen = spaceOf(view.workspace);
     if (space && !view.workspace) {
-      const folder = make('span', 'tag space', space.name);
-      folder.title = space.path;
+      const where = make('span', 'tag space', space.name);
+      where.title = space.group ? 'In the group ' + space.name + ' · ' + s.cwd : space.path;
+      meta.append(where);
+    } else if (chosen && chosen.group) {
+      const folder = make('span', 'tag', s.folder);
+      folder.title = s.cwd;
       meta.append(folder);
     }
     meta.append(make('span', 'grow'), make('span', 'age', (s.kind === 'ended' ? 'closed ' : '') + s.age + ' ago'));
@@ -446,7 +464,13 @@
       if (keyboardOn() && s.kind !== 'ended') button.blur();
     });
     const item = make('li');
+    item.dataset.id = s.id;
     item.append(button);
+    if (s.kind !== 'ended') {
+      // Dragged to another place, or onto a group (see "your own order and your own groups").
+      button.addEventListener('pointerdown', (event) => dragStart(event, s, item));
+      button.addEventListener('keydown', (event) => moveByKey(event, s.id));
+    }
     return item;
   }
 
@@ -476,15 +500,18 @@
   const inWorkspace = (s) => !view.workspace || s.workspace === view.workspace;
 
   function renderWorkspaces() {
+    if (view.dragging) return;
     const all = view.data.workspaces || [];
     // A workspace whose last session is gone is no longer chosen.
     if (view.workspace && !all.some((w) => w.key === view.workspace)) view.workspace = '';
-    const shown = all.filter((w) => w.open > 0 || w.key === view.workspace);
+    // The user's groups are shown also when empty (they are first in the list); a folder while a
+    // session runs in it.
+    const shown = all.filter((w) => w.group || w.open > 0 || w.key === view.workspace);
     const box = $('workspaces');
     box.hidden = shown.length === 0;
     box.replaceChildren();
-    const entry = (key, name, count, title) => {
-      const button = make('button', 'workspace' + (key ? ' ' + spaceColour(key) : ''), name);
+    const entry = (key, name, count, title, mine) => {
+      const button = make('button', 'workspace' + (key ? ' ' + spaceColour(key) : '') + (mine ? ' group' : ''), name);
       button.type = 'button';
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', String(view.workspace === key));
@@ -495,6 +522,17 @@
       button.append(dots(view.data.sessions.filter((s) => s.kind !== 'ended' && (!key || s.workspace === key))));
       button.addEventListener('click', () => setWorkspace(key));
       if (!key) return button;
+      if (mine) {
+        // Its ✎: rename it, or remove it.
+        const edit = make('button', 'ws-edit', '✎');
+        edit.type = 'button';
+        edit.title = 'Rename or remove the group ' + name;
+        edit.setAttribute('aria-label', 'Rename or remove the group ' + name);
+        edit.addEventListener('click', () => openGroup(key, ''));
+        const holder = make('span', 'ws-entry');
+        holder.append(button, edit);
+        return holder;
+      }
       // Its own +: a new session in this folder (only an account and a name are asked).
       const add = make('button', 'ws-add', '+');
       add.type = 'button';
@@ -506,7 +544,12 @@
       return group;
     };
     box.append(entry('', 'All', all.reduce((sum, w) => sum + w.open, 0), 'Every session'));
-    for (const w of shown) box.append(entry(w.key, w.name, w.open, w.path));
+    for (const w of shown) box.append(entry(w.key, w.name, w.open, w.group ? 'Your group ' + w.name + ': drag sessions onto it' : w.path, w.group));
+    const add = make('button', 'ws-new', '+ Group');
+    add.type = 'button';
+    add.title = 'New group: a workspace of your own. Drag sessions onto it, from any folder.';
+    add.addEventListener('click', () => openGroup(null, ''));
+    box.append(add);
   }
 
   // Shift to another workspace: its sessions only, and back on the session last used there.
@@ -524,12 +567,414 @@
     renderPanel();
   }
 
+  // ---- your own order and your own groups: drag a card ------------------------------------------
+  // A running session's card is dragged with the mouse (on a touch screen: held a moment, then
+  // dragged): up or down the list to give it another place, or onto a group in the workspaces to
+  // put it into that group (onto its own folder: out of the group again). Esc while dragging puts
+  // it back. Alt+↑ and Alt+↓ on a card move it one place.
+  const drag = { id: '', item: null, ghost: null, pointer: null, touch: false, on: false, x: 0, y: 0, dx: 0, dy: 0, timer: 0, target: '', start: '' };
+  let swallowClick = 0;
+
+  const isGroup = (key) => { const space = key ? spaceOf(key) : null; return !!(space && space.group); };
+  const listIds = () => [...$('sessions').children].map((li) => li.dataset.id).filter(Boolean);
+
+  // The running sessions in the order they are shown: the server's, or the one just dragged into.
+  function orderedRunning() {
+    const running = view.data.sessions.filter((s) => s.kind !== 'ended');
+    const wanted = view.orderWanted;
+    if (!wanted) return running;
+    const at = (s) => { const i = wanted.indexOf(s.id); return i < 0 ? Infinity : i; };
+    return [...running].sort((a, b) => at(a) - at(b));
+  }
+
+  // The server's list has the order that was dragged into (or it is long ago): it is the one again.
+  function orderSettled() {
+    if (!view.orderWanted) return;
+    const now = view.data.sessions.filter((s) => s.kind !== 'ended').map((s) => s.id);
+    const wanted = view.orderWanted.filter((id) => now.includes(id));
+    if (now.filter((id) => wanted.includes(id)).join(' ') === wanted.join(' ') || Date.now() - view.orderWantedAt > 10000) view.orderWanted = null;
+  }
+
+  // The cards in this order. Maybe only some of the running sessions are shown (one workspace, a
+  // search): those change places among themselves, and the others keep theirs.
+  async function saveOrder(shown) {
+    const all = orderedRunning().map((s) => s.id);
+    const slots = all.map((id, at) => (shown.includes(id) ? at : -1)).filter((at) => at >= 0);
+    const next = [...all];
+    slots.forEach((slot, n) => { next[slot] = shown[n]; });
+    view.orderWanted = next;
+    view.orderWantedAt = Date.now();
+    renderSessions();
+    try {
+      await api('order-save', { ids: next });
+    } catch (error) {
+      view.orderWanted = null;
+      failed(error);
+    }
+    await freshState();
+  }
+
+  function moveByKey(event, id) {
+    if (!event.altKey || event.ctrlKey || event.metaKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const ids = listIds();
+    const at = ids.indexOf(id);
+    const to = at + (event.key === 'ArrowUp' ? -1 : 1);
+    if (at < 0 || to < 0 || to >= ids.length) return;
+    [ids[at], ids[to]] = [ids[to], ids[at]];
+    saveOrder(ids).then(() => {
+      const again = document.querySelector('#sessions li[data-id="' + id + '"] .session');
+      if (again) again.focus();
+    });
+  }
+
+  function dragStart(event, s, item) {
+    if (event.button !== 0 || drag.item) return;
+    Object.assign(drag, { id: s.id, item, pointer: event.pointerId, touch: event.pointerType === 'touch', on: false, x: event.clientX, y: event.clientY, target: '', start: listIds().join(' ') });
+    window.addEventListener('pointermove', dragMove, { passive: false });
+    window.addEventListener('pointerup', dragEnd);
+    window.addEventListener('pointercancel', dragCancel);
+    window.addEventListener('touchmove', holdStill, { passive: false });
+    window.addEventListener('keydown', dragKey, true);
+    // On a touch screen a card is held a moment first, so that a quick swipe still scrolls.
+    if (drag.touch) drag.timer = setTimeout(() => beginDrag(drag.x, drag.y), 380);
+  }
+
+  function holdStill(event) {
+    if (drag.on) event.preventDefault();
+  }
+
+  function dragKey(event) {
+    if (event.key !== 'Escape' || !drag.item) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragCancel();
+  }
+
+  function beginDrag(x, y) {
+    if (!drag.item || drag.on) return;
+    // The list may have been drawn again since the card was pressed: the same card, new element.
+    if (!drag.item.isConnected) drag.item = document.querySelector('#sessions li[data-id="' + drag.id + '"]');
+    if (!drag.item) { dragCancel(); return; }
+    drag.on = true;
+    view.dragging = true;
+    const rect = drag.item.getBoundingClientRect();
+    drag.dx = x - rect.left;
+    drag.dy = y - rect.top;
+    const ghost = make('ul', 'sessions drag-ghost');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.style.width = rect.width + 'px';
+    ghost.append(drag.item.cloneNode(true));
+    document.body.append(ghost);
+    drag.ghost = ghost;
+    drag.item.classList.add('dragging');
+    document.body.classList.add('is-dragging');
+    if (window.getSelection) window.getSelection().removeAllRanges();
+    if (drag.touch && navigator.vibrate) navigator.vibrate(8);
+    placeGhost(x, y);
+  }
+
+  function placeGhost(x, y) {
+    if (drag.ghost) drag.ghost.style.transform = 'translate(' + (x - drag.dx) + 'px, ' + (y - drag.dy) + 'px) rotate(1deg)';
+  }
+
+  function dragMove(event) {
+    if (event.pointerId !== drag.pointer) return;
+    const far = Math.hypot(event.clientX - drag.x, event.clientY - drag.y);
+    if (!drag.on) {
+      // A finger that moves before it held still is scrolling; a mouse starts after a few pixels.
+      if (drag.touch) {
+        if (far > 8) dragCancel();
+        return;
+      }
+      if (far < 6) return;
+      beginDrag(drag.x, drag.y);
+    }
+    event.preventDefault();
+    placeGhost(event.clientX, event.clientY);
+    dropTarget(event.clientX, event.clientY);
+  }
+
+  // Where the card would go: onto a workspace that takes it, or a place in the list.
+  function dropTarget(x, y) {
+    for (const lit of document.querySelectorAll('#workspaces .drop-here')) lit.classList.remove('drop-here');
+    drag.target = '';
+    const under = document.elementFromPoint(x, y);
+    const entry = under && under.closest('#workspaces .workspace');
+    if (entry) {
+      const s = view.data.sessions.find((one) => one.id === drag.id);
+      const key = entry.dataset.key;
+      const space = key ? spaceOf(key) : null;
+      // Into a group; or, from a group, back to its own folder.
+      if (s && space && key !== s.workspace && (space.group || (key === s.folder_key && isGroup(s.workspace)))) {
+        entry.classList.add('drop-here');
+        drag.target = key;
+      }
+      return;
+    }
+    const list = $('sessions');
+    const side = list.closest('.side').getBoundingClientRect();
+    if (x < side.left || x > side.right) return;
+    // The card goes before the first card whose middle is below the pointer.
+    let before = null;
+    for (const li of list.children) {
+      if (li === drag.item) continue;
+      const r = li.getBoundingClientRect();
+      if (y < r.top + r.height / 2) { before = li; break; }
+    }
+    if (before ? before !== drag.item.nextElementSibling : list.lastElementChild !== drag.item) list.insertBefore(drag.item, before);
+  }
+
+  function stopListening() {
+    clearTimeout(drag.timer);
+    window.removeEventListener('pointermove', dragMove);
+    window.removeEventListener('pointerup', dragEnd);
+    window.removeEventListener('pointercancel', dragCancel);
+    window.removeEventListener('touchmove', holdStill);
+    window.removeEventListener('keydown', dragKey, true);
+  }
+
+  function endDrag() {
+    if (drag.ghost) drag.ghost.remove();
+    if (drag.item) drag.item.classList.remove('dragging');
+    document.body.classList.remove('is-dragging');
+    for (const lit of document.querySelectorAll('#workspaces .drop-here')) lit.classList.remove('drop-here');
+    const was = { on: drag.on, id: drag.id, target: drag.target, start: drag.start };
+    Object.assign(drag, { id: '', item: null, ghost: null, pointer: null, on: false, target: '' });
+    view.dragging = false;
+    return was;
+  }
+
+  function dragCancel() {
+    stopListening();
+    if (endDrag().on) {
+      swallowClick = Date.now();
+      renderSessions();
+      renderWorkspaces();
+    }
+  }
+
+  async function dragEnd(event) {
+    if (event.pointerId !== drag.pointer) return;
+    stopListening();
+    const order = listIds();
+    const was = endDrag();
+    // Not dragged: a click, and the card is chosen as always.
+    if (!was.on) return;
+    swallowClick = Date.now();
+    if (was.target) {
+      renderSessions();
+      renderWorkspaces();
+      await moveToSpace(was.id, was.target);
+    } else if (order.join(' ') !== was.start) {
+      await saveOrder(order);
+    } else {
+      renderSessions();
+      renderWorkspaces();
+    }
+  }
+
+  // Into a group of the user's own, or out of one (back to its folder's workspace).
+  async function moveToSpace(id, key) {
+    const space = spaceOf(key);
+    if (!space) return;
+    try {
+      if (space.group) {
+        await api('ws-group', { key, ids: [id] });
+        toast(id + ' is in the group ' + space.name + ' now');
+      } else {
+        await api('ws-ungroup', { ids: [id] });
+        toast(id + ' is back in ' + space.name);
+      }
+    } catch (error) { failed(error); }
+    await freshState();
+  }
+
+  // The panel's "Workspace": the session's folder, or one of the groups (or a new one).
+  function renderPlace(s) {
+    const select = $('p-group');
+    const groups = (view.data.workspaces || []).filter((w) => w.group);
+    const options = [['', (s.folder || 'its folder') + ' (its folder)'], ...groups.map((g) => [g.key, g.name]), ['+', 'New group…']];
+    const value = isGroup(s.workspace) ? s.workspace : '';
+    const drawn = JSON.stringify([s.id, options, value]);
+    if (select.dataset.drawn === drawn) return;
+    select.replaceChildren(...options.map(([key, label]) => { const option = make('option', '', label); option.value = key; return option; }));
+    select.value = value;
+    select.dataset.drawn = drawn;
+  }
+
+  async function placeChanged() {
+    const s = current();
+    const select = $('p-group');
+    if (!s) return;
+    const key = select.value;
+    if (key === '+') {
+      select.dataset.drawn = '';
+      renderPlace(s);
+      openGroup(null, s.id);
+      return;
+    }
+    if (key) {
+      await moveToSpace(s.id, key);
+      return;
+    }
+    try {
+      await api('ws-ungroup', { ids: [s.id] });
+      toast(s.id + ' is back in its folder\'s workspace');
+    } catch (error) { failed(error); }
+    await freshState();
+  }
+
+  // ---- groups: make one, rename it, remove it ----------------------------------------------------
+  let groupEditing = '';   // the group being renamed ('' for a new one)
+  let groupFor = '';       // a session that goes into the new group
+
+  function openGroup(key, forId) {
+    const space = key ? spaceOf(key) : null;
+    groupEditing = space ? space.key : '';
+    groupFor = forId || '';
+    $('group-title').textContent = space ? 'Group ' + space.name : 'New group';
+    $('group-name').value = space ? space.name : '';
+    $('group-drop').hidden = !space;
+    $('group-error').hidden = true;
+    $('dlg-group').showModal();
+    $('group-name').focus();
+  }
+
+  async function saveGroup(event) {
+    event.preventDefault();
+    const name = $('group-name').value.trim();
+    const error = $('group-error');
+    error.hidden = true;
+    if (!name) { error.textContent = 'Give the group a name.'; error.hidden = false; return; }
+    $('group-save').disabled = true;
+    try {
+      if (groupEditing) {
+        await api('ws-rename', { key: groupEditing, name });
+        toast('The group is called ' + name + ' now');
+      } else {
+        await api('ws-group', { name, ids: groupFor ? [groupFor] : [] });
+        toast(groupFor ? groupFor + ' is in the new group ' + name : 'Made the group ' + name + '. Drag sessions onto it.');
+      }
+      $('dlg-group').close();
+      await freshState();
+    } catch (problem) {
+      error.textContent = problem.message;
+      error.hidden = false;
+    } finally {
+      $('group-save').disabled = false;
+    }
+  }
+
+  async function dropGroup() {
+    const space = spaceOf(groupEditing);
+    if (!space) return;
+    const n = space.open + space.closed;
+    const what = n === 1
+      ? ' Its session is back in its folder\'s workspace; it is not closed.'
+      : n ? ' Its ' + n + ' sessions are back in their folders\' workspaces; none of them is closed.' : '';
+    if (!(await confirmBox('Remove the group ' + space.name + '?' + what, 'Remove it'))) return;
+    try {
+      await api('ws-drop', { key: space.key });
+      $('dlg-group').close();
+      if (view.workspace === space.key) setWorkspace('');
+      toast('Removed the group ' + space.name);
+    } catch (error) { failed(error); }
+    await freshState();
+  }
+
+  // ---- ↑ and ↓ in the message box: what was sent to this session before, as in a terminal --------
+  // ↑ on the box's first line goes back one prompt (the newest first), ↓ on its last line forward
+  // again, and past the newest to what was being written. A prompt that is changed is what is
+  // being written from then on. A secret snippet, written down under its name, is put back.
+  const recall = { id: '', list: null, at: -1, draft: '', shown: '', asking: false };
+
+  function resetRecall() {
+    Object.assign(recall, { id: '', list: null, at: -1, draft: '', shown: '' });
+  }
+
+  function recallKey(event) {
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
+    const box = $('text');
+    if (box.selectionStart !== box.selectionEnd || !view.selected) return false;
+    if (event.key === 'ArrowUp' && !box.value.slice(0, box.selectionStart).includes('\n')) {
+      recallStep(true);
+      return true;
+    }
+    if (event.key === 'ArrowDown' && recall.at >= 0 && recall.id === view.selected && !box.value.slice(box.selectionEnd).includes('\n')) {
+      recallStep(false);
+      return true;
+    }
+    return false;
+  }
+
+  // A secret snippet's text back in place of its name (`‹name›`).
+  async function withSecrets(text) {
+    let out = text;
+    const names = new Set([...text.matchAll(/‹([^›\n]{1,80})›/g)].map((m) => m[1]));
+    for (const name of names) {
+      const known = ((view.data && view.data.snippets) || []).find((one) => one.secret && one.name.toLowerCase() === name.toLowerCase());
+      if (!known) continue;
+      try {
+        const snippet = await api('snippet-get', { name: known.name });
+        out = out.split('‹' + name + '›').join(snippet.text);
+      } catch (error) { /* left as it was written down */ }
+    }
+    return out;
+  }
+
+  async function recallStep(older) {
+    const box = $('text');
+    const id = view.selected;
+    if (recall.asking) return;
+    if (recall.id !== id || !recall.list) {
+      recall.asking = true;
+      try {
+        const answer = await api('history', { id });
+        Object.assign(recall, { id, list: answer.prompts || [], at: -1, draft: box.value, shown: '' });
+      } catch (error) {
+        failed(error);
+        return;
+      } finally {
+        recall.asking = false;
+      }
+      if (view.selected !== id) return;
+    }
+    const next = recall.at + (older ? 1 : -1);
+    if (next >= recall.list.length) {
+      // Nothing older: the caret goes to the start, as the key would do.
+      box.setSelectionRange(0, 0);
+      return;
+    }
+    if (recall.at < 0) recall.draft = box.value;
+    recall.at = Math.max(next, -1);
+    const text = recall.at < 0 ? recall.draft : await withSecrets(recall.list[recall.at]);
+    if (view.selected !== id) return;
+    recall.shown = text;
+    box.value = text;
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    // Going back, a prompt of several lines shows its start, so that ↑ goes on further back; a
+    // prompt of one line, and anything going forward, its end.
+    const at = older && text.includes('\n') ? 0 : text.length;
+    box.setSelectionRange(at, at);
+  }
+
+  // A prompt from the history that is changed is the text being written now.
+  function recallEdited() {
+    const box = $('text');
+    if (recall.at >= 0 && box.value !== recall.shown) {
+      recall.draft = box.value;
+      recall.at = -1;
+    }
+  }
+
   // What is typed in the search box, against everything a card says about a session.
   function matches(s) {
     const query = view.query.trim().toLowerCase();
     if (!query) return true;
     const space = spaceOf(s.workspace);
-    const text = [s.id, s.name, s.account, s.model || '', s.model ? modelName(s.model) : '', s.status, s.cwd, space ? space.name : '', s.result || ''].join(' ').toLowerCase();
+    const text = [s.id, s.name, s.account, s.model || '', s.model ? modelName(s.model) : '', s.status, s.cwd, space ? space.name : '', s.folder || '', s.result || ''].join(' ').toLowerCase();
     return query.split(/\s+/).every((word) => text.includes(word));
   }
 
@@ -550,9 +995,15 @@
   }
 
   function renderSessions() {
-    const running = view.data.sessions.filter((s) => s.kind !== 'ended' && inWorkspace(s) && matches(s));
+    if (view.dragging) return;
+    const running = orderedRunning().filter((s) => inWorkspace(s) && matches(s));
     const ended = view.data.sessions.filter((s) => s.kind === 'ended' && inWorkspace(s) && matches(s));
-    $('no-sessions').textContent = view.query.trim() ? 'No match.' : 'No sessions yet.';
+    const chosen = spaceOf(view.workspace);
+    $('no-sessions').textContent = view.query.trim()
+      ? 'No match.'
+      : chosen && chosen.group
+        ? 'No sessions in ' + chosen.name + ' yet. Choose All, then drag a session onto ' + chosen.name + ', or pick the group under Workspace on a session.'
+        : 'No sessions yet.';
     $('sessions').replaceChildren(...running.map(sessionButton));
     $('no-sessions').hidden = running.length > 0;
     $('ended').replaceChildren(...ended.map(closedItem));
@@ -573,6 +1024,7 @@
       $('history').value = '0';
       $('btn-force').hidden = true;
       $('screen').textContent = '';
+      resetRecall();
       try { sessionStorage.setItem('clb-selected', id); } catch (e) { /* ignore */ }
     }
     renderSessions();
@@ -593,6 +1045,7 @@
     $('p-status').textContent = s.status;
     $('p-attached').hidden = !s.attached;
     $('p-path').textContent = s.cwd;
+    renderPlace(s);
     $('p-named').textContent = s.named_by === 'you' ? 'Named by you.' : s.named_by === 'claude' ? 'Named by Claude. Rename gives it a name of your own.' : 'No name yet: shown under the folder\'s name until Claude names it.';
     // An ended session can be opened again when it got as far as a Claude conversation.
     $('btn-resume').hidden = !(ended && s.resumable);
@@ -844,6 +1297,7 @@
     try {
       view.data = await api('state');
       setConnected(true);
+      orderSettled();
       $('version').textContent = 'v' + view.data.version;
       if ($('dlg-telegram').open && !pairTimer) renderTelegram(view.data.telegram);
       if (view.selected && !current()) view.selected = '';
@@ -917,18 +1371,27 @@
   // The folding parts of the list stay as they were left, also after the page is opened again.
   const FOLDS = [['ended-box', 'closed_open'], ['others-box', 'others_open']];
 
+  // What was just folded or unfolded here, until the server's settings say the same. (A look at
+  // the state that was already under way when it was clicked still has the old setting; it must
+  // not unfold the box again.)
+  const foldWanted = {};
+
   function renderFolds() {
     const saved = (view.data && view.data.settings) || {};
     for (const [id, key] of FOLDS) {
-      if (typeof saved[key] === 'boolean' && $(id).open !== saved[key]) $(id).open = saved[key];
+      if (key in foldWanted && saved[key] === foldWanted[key]) delete foldWanted[key];
+      const want = key in foldWanted ? foldWanted[key] : saved[key];
+      if (typeof want === 'boolean' && $(id).open !== want) $(id).open = want;
     }
   }
 
   async function foldChanged(id, key) {
     const saved = (view.data && view.data.settings) || {};
     const open = $(id).open;
+    const want = key in foldWanted ? foldWanted[key] : saved[key];
     // (Setting it from what was saved also fires this: nothing to save then.)
-    if (saved[key] === open) return;
+    if (want === open) return;
+    foldWanted[key] = open;
     try {
       const now = await api('settings-save', { [key]: open });
       if (view.data) view.data.settings = now;
@@ -1036,6 +1499,7 @@
       } else {
         const sent = await api('send', { id, text: message.text, files: message.files, force: !!force, now: !!now });
         if (!force) box.value = '';
+        resetRecall();
         view.held = null;
         pruneBlocks();
         $('btn-force').hidden = true;
@@ -1387,7 +1851,9 @@
   function openNew(inSpace) {
     const fixed = typeof inSpace === 'string' ? spaceOf(inSpace) : null;
     $('dlg-new').classList.toggle('in-space', !!fixed);
-    $('new-title').textContent = fixed ? 'New session in ' + fixed.name : 'New session';
+    // With one of the user's groups chosen, the new session goes into that group.
+    const group = !fixed && isGroup(view.workspace) ? spaceOf(view.workspace) : null;
+    $('new-title').textContent = fixed ? 'New session in ' + fixed.name : group ? 'New session in the group ' + group.name : 'New session';
     $('new-where').textContent = fixed ? fixed.path : '';
     const box = $('new-accounts');
     box.replaceChildren();
@@ -1519,6 +1985,10 @@
         const yes = await confirmBox('With ' + flags + ' Claude can act in this session without asking you first. Start the session with it?', 'Start without those checks');
         if (!yes) return;
         made = await api('new', Object.assign({ risky: true }, request));
+      }
+      const group = !$('dlg-new').classList.contains('in-space') && isGroup(view.workspace) ? view.workspace : '';
+      if (group) {
+        try { await api('ws-group', { key: group, ids: [made.id] }); } catch (error) { failed(error); }
       }
       $('dlg-new').close();
       await freshState();
@@ -2061,6 +2531,14 @@
     $('screen').addEventListener('keydown', keyboardKey);
     document.addEventListener('keydown', freeKey);
     for (const [id, key] of FOLDS) $(id).addEventListener('toggle', () => foldChanged(id, key));
+    // The click that ends a drag does not choose the card it ends on.
+    document.addEventListener('click', (event) => {
+      if (Date.now() - swallowClick < 400) { event.stopPropagation(); event.preventDefault(); swallowClick = 0; }
+    }, true);
+    $('p-group').addEventListener('change', placeChanged);
+    $('form-group').addEventListener('submit', saveGroup);
+    $('group-cancel').addEventListener('click', () => $('dlg-group').close());
+    $('group-drop').addEventListener('click', dropGroup);
     $('btn-search').addEventListener('click', openSearch);
     $('search').addEventListener('input', () => { view.query = $('search').value; renderSessions(); });
     $('search').addEventListener('keydown', (event) => { if (event.key === 'Escape') { event.preventDefault(); closeSearch(); } });
@@ -2141,9 +2619,11 @@
       attachFiles([...event.dataTransfer.files]);
     });
     $('text').addEventListener('input', renderSuggestion);
+    $('text').addEventListener('input', recallEdited);
     $('text').addEventListener('blur', () => setTimeout(hideHints, 150));
     $('text').addEventListener('keydown', (event) => {
       if (!event.isComposing && hintKey(event)) { event.preventDefault(); return; }
+      if (!event.isComposing && recallKey(event)) { event.preventDefault(); return; }
       // Ctrl+Enter / ⌘+Enter: Claude's "send now", not queued behind the running step.
       if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); sendText(false, true); return; }
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {

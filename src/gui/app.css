@@ -261,7 +261,7 @@ button.small { padding: 2px 10px; font-size: 12.5px; box-shadow: none; }
 .acc-row code { justify-self: start; }
 .badge.quiet { background: var(--quiet-bg); color: var(--muted); }
 .acc-add .tick { margin-top: 10px; }
-.acc-add .error { position: static; }
+.acc-add p.error { position: static; }
 .acc-add .row { margin-top: 12px; }
 @media (max-width: 640px) {
   .acc-list { grid-template-columns: 1fr; }
@@ -395,6 +395,21 @@ button.small { padding: 2px 10px; font-size: 12.5px; box-shadow: none; }
 .ws-entry .workspace { min-width: 0; }
 .ws-add { flex: none; width: 20px; height: 20px; padding: 0; margin-left: -2px; border: 0; background: none; box-shadow: none; color: var(--muted); font-size: 15px; line-height: 1; border-radius: 50%; }
 .ws-add:hover:not(:disabled) { background: var(--glass-strong); color: var(--accent); border: 0; }
+/* A group of the user's own: a small square before its name; ✎ renames or removes it; + makes one. */
+.workspace.group[class*="ws-"]::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--ws, var(--muted)); }
+.ws-edit, .ws-new { flex: none; height: 20px; padding: 0 6px; border: 0; background: none; box-shadow: none; color: var(--muted); font-size: 12px; line-height: 1; border-radius: 10px; }
+.ws-edit { width: 20px; padding: 0; margin-left: -2px; border-radius: 50%; }
+.ws-new { align-self: center; white-space: nowrap; }
+.ws-edit:hover:not(:disabled), .ws-new:hover:not(:disabled) { background: var(--glass-strong); color: var(--accent); border: 0; }
+/* Dragging a card: it waits faded in the place it would go to; a copy follows the pointer. A
+   workspace that takes it is outlined. */
+.sessions .session { touch-action: pan-y; }
+.sessions li.dragging > .session { opacity: 0.35; }
+.drag-ghost { position: fixed; z-index: 1000; left: 0; top: 0; pointer-events: none; opacity: 0.94; transform-origin: 30px 20px; }
+.drag-ghost li { margin: 0; }
+.drag-ghost .session { box-shadow: inset 4px 0 0 var(--ws, transparent), 0 8px 24px rgb(0 0 0 / 0.18); background: var(--glass-strong); }
+body.is-dragging, body.is-dragging * { cursor: grabbing !important; -webkit-user-select: none; user-select: none; }
+.workspace.drop-here { outline: 2px dashed var(--accent); outline-offset: -2px; color: var(--text); background: var(--accent-soft); }
 #dlg-new .where { display: none; margin: 10px 0 0; font: 12.5px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
 #dlg-new.in-space .where { display: block; }
 #dlg-new.in-space .full-only { display: none; }
@@ -450,6 +465,10 @@ details > .hint, details > button { margin-top: 8px; }
 .who h2 { font-size: 17px; min-width: 0; overflow-wrap: anywhere; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .path { color: var(--muted); font-size: 12px; font-family: var(--mono); overflow-wrap: anywhere; }
+.path-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.path-row .path { flex: 1 1 200px; min-width: 0; }
+.place { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--muted); font-size: 12px; }
+.place select { font: inherit; font-size: 12px; color: var(--text); background: var(--glass-strong); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; max-width: 220px; }
 /* The model and the mode: a value each, and a small button to change it. The words are in the
    tooltips. */
 .run { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -649,9 +668,11 @@ dialog input:focus, dialog select:focus, dialog textarea:focus { border-color: v
 .suggest { margin-top: 4px; max-height: 150px; overflow-y: auto; }
 .suggest button { display: block; width: 100%; text-align: left; border: 0; border-radius: 8px; box-shadow: none; padding: 4px 10px; font-family: var(--mono); font-size: 12.5px; background: none; }
 .suggest button:hover:not(:disabled) { background: var(--quiet-bg); }
-.error { color: var(--bad); margin-top: 10px; font-size: 13px; overflow-wrap: anywhere; }
+/* A message that something went wrong. (Only these paragraphs: `error` is also a state, and the
+   dots, chips and counts of that state keep their own size and place.) */
+p.error { color: var(--bad); margin-top: 10px; font-size: 13px; overflow-wrap: anywhere; }
 dialog { scroll-padding-bottom: 76px; }
-dialog .error { position: sticky; bottom: 50px; z-index: 1; padding: 7px 12px; border-radius: var(--radius-small); border: 1px solid var(--bad); background: var(--glass-strong); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+dialog p.error { position: sticky; bottom: 50px; z-index: 1; padding: 7px 12px; border-radius: var(--radius-small); border: 1px solid var(--bad); background: var(--glass-strong); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 dialog .dialog-actions { position: sticky; bottom: -20px; margin: 18px -22px -20px; padding: 12px 22px 16px; background: var(--glass-strong); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); border-top: 1px solid var(--line); }
 #confirm-text { font-size: 15px; line-height: 1.55; }

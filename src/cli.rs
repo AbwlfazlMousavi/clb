@@ -248,11 +248,20 @@ const WS_HELP: &str = "\
 Examples:
   clb ws                       the workspaces, with how many sessions run in each
   clb ls -w shop               only the sessions of the workspace `shop`
+  clb ws group review k3f9 a1b2    put two sessions into a group of your own, `review`
+  clb ws ungroup k3f9          take a session out of its group, back to its folder's workspace
+  clb ws rename review checks  rename a group
+  clb ws drop review           remove a group (its sessions go back to their folders)
 
 A workspace is a folder that sessions run in: all sessions started in the same folder belong
 to one workspace. It is named after the folder, or after the name the folder was saved under
-(`clb folder add`). Nothing is stored for it; it is there while a session of it is. The page
-and the Telegram bot switch between workspaces to show one folder's sessions at a time.";
+(`clb folder add`). Nothing is stored for it; it is there while a session of it is.
+
+A group is a workspace of your own: put any sessions into it, from any folders. A session in a
+group belongs to that group only, until it is taken out again; a resumed session stays in it.
+Groups are kept until you drop them, also when they are empty. The page and the Telegram bot
+switch between workspaces to show one folder's or one group's sessions at a time; on the page,
+a session is put into a group by dragging it onto the group.";
 
 const SUGGEST_HELP: &str = "\
 Examples:
@@ -402,9 +411,12 @@ enum Cmd {
         #[arg(long)]
         others: bool,
     },
-    /// List the workspaces: the folders that sessions run in
+    /// List the workspaces: the folders that sessions run in, and your own groups of sessions
     #[command(after_help = WS_HELP)]
-    Ws,
+    Ws {
+        #[command(subcommand)]
+        action: Option<WsCmd>,
+    },
     /// How busy this Mac (and a second machine) is: CPU, memory and GPU
     #[command(after_help = HW_HELP)]
     Hw,
@@ -640,6 +652,36 @@ enum AccountCmd {
 }
 
 #[derive(Subcommand)]
+enum WsCmd {
+    /// Put sessions into a group of your own (it is made when there is none by that name)
+    Group {
+        /// The group's name
+        group: String,
+        /// The sessions (ids or names)
+        #[arg(required = true)]
+        sessions: Vec<String>,
+    },
+    /// Take sessions out of their group: back to their folder's workspace
+    Ungroup {
+        /// The sessions (ids or names)
+        #[arg(required = true)]
+        sessions: Vec<String>,
+    },
+    /// Give a group another name
+    Rename {
+        /// The group (its name or its handle)
+        group: String,
+        /// Its new name
+        name: String,
+    },
+    /// Remove a group; its sessions go back to their folders' workspaces
+    Drop {
+        /// The group (its name or its handle)
+        group: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum FolderCmd {
     /// Save a folder under a name
     Add {
@@ -767,7 +809,8 @@ fn run(cli: Cli) -> Result<i32> {
             }
             Ok(0)
         }
-        Cmd::Ws => {
+        Cmd::Ws { action: Some(action) } => ws_command(&ctx, action),
+        Cmd::Ws { action: None } => {
             let spaces = crate::workspace::list(&ctx, &registry::list(&ctx, true));
             if spaces.is_empty() {
                 println!("no workspaces yet: a workspace is a folder that a session runs in");
@@ -775,7 +818,8 @@ fn run(cli: Cli) -> Result<i32> {
             }
             println!("{:<20} {:<5} {:<8} {:<8} {:<7} {}", "WORKSPACE", "OPEN", "WORKING", "WAITING", "CLOSED", "FOLDER");
             for w in spaces {
-                println!("{:<20} {:<5} {:<8} {:<8} {:<7} {}", one_line(&w.name, 20), w.open, w.working, w.waiting, w.closed, short_path(Path::new(&w.path)));
+                let folder = if w.group { "(your group)".to_string() } else { short_path(Path::new(&w.path)) };
+                println!("{:<20} {:<5} {:<8} {:<8} {:<7} {}", one_line(&w.name, 20), w.open, w.working, w.waiting, w.closed, folder);
             }
             Ok(0)
         }
@@ -787,7 +831,7 @@ fn run(cli: Cli) -> Result<i32> {
                 let Some(space) = crate::workspace::find(&spaces, &wanted) else {
                     bail!("no workspace matches {wanted:?} (see `clb ws`)");
                 };
-                views.retain(|v| v.meta.cwd == space.path);
+                views.retain(|v| space.has(v));
             }
             print_sessions(&views);
             if others {
@@ -1182,6 +1226,39 @@ fn print_all_accounts(ctx: &Ctx) {
     println!("`clb accounts add` makes a new one.");
 }
 
+fn ws_command(ctx: &Ctx, action: WsCmd) -> Result<i32> {
+    let home = &ctx.paths.home;
+    let ids = |wanted: &[String]| wanted.iter().map(|w| registry::resolve(ctx, w)).collect::<Result<Vec<String>>>();
+    match action {
+        WsCmd::Group { group, sessions } => {
+            let ids = ids(&sessions)?;
+            let key = crate::layout::edit(home, |l| l.put(&group, &ids))?;
+            let layout = crate::layout::load(home);
+            let name = layout.find(&key).map_or(group.clone(), |g| g.name.clone());
+            println!("{} in the group {name}", ids.join(", "));
+        }
+        WsCmd::Ungroup { sessions } => {
+            let ids = ids(&sessions)?;
+            match crate::layout::edit(home, |l| Ok(l.take_out(&ids)))? {
+                0 => println!("none of them was in a group"),
+                _ => println!("{} back in their folders' workspaces", ids.join(", ")),
+            }
+        }
+        WsCmd::Rename { group, name } => {
+            crate::layout::edit(home, |l| l.rename(&group, &name))?;
+            println!("the group {group} is called {} now", name.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        WsCmd::Drop { group } => {
+            let dropped = crate::layout::edit(home, |l| l.drop_group(&group))?;
+            match dropped.sessions.len() {
+                0 => println!("removed the group {}", dropped.name),
+                n => println!("removed the group {}; its {n} session{} are in their folders' workspaces again", dropped.name, if n == 1 { "" } else { "s" }),
+            }
+        }
+    }
+    Ok(0)
+}
+
 fn accounts_command(ctx: &Ctx, action: AccountCmd) -> Result<i32> {
     match action {
         AccountCmd::Add { name, dir, no_command } => {
@@ -1425,7 +1502,7 @@ mod tests {
     fn examples_in_the_help_are_real_commands() {
         // Every example line that starts with `clb <word>` must name a command that exists.
         let names: Vec<String> = Cli::command().get_subcommands().map(|s| s.get_name().to_string()).collect();
-        let texts = [TOP_HELP, NEW_HELP, ACCOUNTS_HELP, FOLDER_HELP, ANSWER_HELP, HINTS_HELP, CHOOSE_HELP, RM_HELP, MODE_HELP, MODEL_HELP, RENAME_HELP, RESUME_HELP, LS_HELP, ATTACH_HELP, SEND_HELP, KEY_HELP, SCREEN_HELP, CLOSE_HELP, GUI_HELP, SERVE_HELP];
+        let texts = [TOP_HELP, NEW_HELP, ACCOUNTS_HELP, FOLDER_HELP, ANSWER_HELP, HINTS_HELP, CHOOSE_HELP, RM_HELP, MODE_HELP, MODEL_HELP, RENAME_HELP, RESUME_HELP, LS_HELP, ATTACH_HELP, SEND_HELP, KEY_HELP, SCREEN_HELP, CLOSE_HELP, GUI_HELP, SERVE_HELP, WS_HELP];
         let mut seen = 0;
         for text in texts {
             for line in text.lines() {

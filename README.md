@@ -96,6 +96,7 @@ clb ws                                # the workspaces: one per folder that sess
 clb hw                                # how busy this Mac (and a second machine) is: CPU, memory, GPU
 clb usage <id>                        # read Claude's own /usage screen (the Fable weekly limit is only there)
 clb ls -w shop                        # only the sessions of the workspace `shop`
+clb ws group review <id> <id>         # put sessions into a group of your own, `review`
 clb attach <id>                       # the real screen; F12 or Ctrl+\ leaves it running
 clb send <id> fix the failing test    # type text and press Enter
 clb send <id> /compact                # any slash command works, typed as at the keyboard
@@ -198,10 +199,26 @@ The sessions that run in the same folder are one workspace. It is named after th
 after the name the folder was saved under (`clb folder add`). Nothing is stored for it: it is
 there while a session of it is. `clb ws` lists them; `clb ls -w <name>` shows one.
 
+You can also make **groups** of your own: a group is a workspace that is not a folder. Put any
+sessions into it, from any folders; a session in a group is shown in that group only, not in
+its folder's workspace, until you take it out again. A resumed session stays in its group, and
+groups are kept (also empty) until you remove them:
+
+```sh
+clb ws group review k3f9 a1b2   # into the group `review` (made when there is none)
+clb ws ungroup k3f9             # back to its folder's workspace
+clb ws rename review checks     # another name
+clb ws drop checks              # remove the group; its sessions go back to their folders
+```
+
 - **Page**: when sessions run in more than one folder, a switch appears above the session list:
   **All** and one entry per folder, each with its number of sessions and a dot per session in the
   colour of its state. Choosing one shows that folder's sessions only, goes back to the session
-  you last used there, and puts its folder into the New session form.
+  you last used there, and puts its folder into the New session form. Your groups come first,
+  marked with a small square; **+ Group** makes one, **✎** renames or removes it. Drag a session's
+  card onto a group to put it in (onto its own folder to take it out again), or choose the
+  group under **Workspace** next to the session's folder. A new session started while a group
+  is chosen goes into that group.
 - **Telegram**: the menu gets **◀ ▣ name ▶**. The arrows shift between the workspaces (and "all");
   the menu and the session list then show that folder's sessions only, a message goes to the
   workspace's session when it has just one, and New session offers the workspace's folder first.
@@ -394,6 +411,7 @@ without its place there):
 | `clb accounts --all`, `clb accounts show` / `hide` | **All accounts**: every account on this Mac, with a switch on each to show or hide it |
 | `clb accounts add`, `clb accounts login` | **All accounts → Add an account**, and **Log in** on a row (Claude's login in a Terminal window) |
 | `clb ws`, `clb ls -w` | the workspace switch above the session list |
+| `clb ws group / ungroup / rename / drop` | **+ Group** and **✎** in the switch; drag a card onto a group, or **Workspace** next to the session's folder |
 | `clb hw` | the two machines in the top line: three bars each for CPU, memory and GPU |
 | `clb usage` | **⟳** on an account's card; the Fable limit then shows as a third ring |
 | `clb new` with `--name`, flags after `--`, `--attach` | **New session**, with "Also open it in a Terminal window" |
@@ -421,9 +439,20 @@ the session while you are not typing in a field; with the screen clicked, Enter,
 the digits go there too. **Search** in the top line narrows the session list (id, name, account,
 model, state, folder, last result). Each folder has a colour: the line on its sessions' cards and
 its name on them. Each workspace in the switch has a **+** that starts a session in its folder,
-asking only for the account and a name. Whether "Closed sessions" is folded is kept (in
-`~/.clb/ui.json`, with the keyboard setting) until you change it; Resume and Forget show under a
-closed session once you click it.
+asking only for the account and a name. "Closed sessions" is folded until you open it, and it
+stays as you leave it (kept in `~/.clb/ui.json`, with the keyboard setting); Resume and Forget
+show under a closed session once you click it.
+
+**Your own order.** Drag a running session's card up or down the list to give it another place
+(on a touch screen: hold it a moment, then drag; Esc while dragging puts it back), or press
+Alt+↑ / Alt+↓ on a card. The order is kept, also for a session you resume.
+
+**Going back through what you sent.** As in a terminal, **↑** in the text box (on its first
+line) brings back the last prompt or `/command` you sent to this session, ↑ again the one before,
+and **↓** goes forward again, past the newest to what you were writing. It covers what was sent
+from the page, the bot, `clb send` or the session's own window, and comes along when the session
+is resumed. A secret snippet comes back as its text; commands clb typed for its own buttons
+(`/rename`, `/model`, `/usage`) are not in it.
 
 **Snippets.** Text you use often (a prompt, a path, a credential) can be saved once under a name.
 The names are small chips above the text box: a click puts that snippet into your text where the
@@ -573,6 +602,7 @@ you to confirm).
 | `~/.clb/folders.json` | The folders saved under a name. |
 | `~/.clb/limits.json` | What was last read from Claude's `/usage` screen, per account. |
 | `~/.clb/snippets.json` | The saved snippets (mode 0600). |
+| `~/.clb/layout.json` | Your groups and your order of the sessions (mode 0600). |
 | `~/.clb/files/` | Files and pictures put into a message on the page (mode 0700, each file 0600); each is removed after 30 days. |
 | `~/.clb/zshrc.before-clb` | Your `~/.zshrc` as it was before `clb accounts add` last wrote a command into it. |
 | `~/.zshrc`, between `# >>> clb accounts >>>` and `# <<< clb accounts <<<` | The shell commands of the accounts `clb accounts add` made. |

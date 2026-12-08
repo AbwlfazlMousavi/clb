@@ -730,6 +730,8 @@ fn names_resume_model_and_mode_through_the_page() {
     let bind = page.ok("screen", json!({"id": id}))["bind"].clone();
     page.ok("key", json!({"id": id, "key": "1", "bind": bind}));
     wait("the picked model", &|| page.session(&id)["model"] == "claude-opus-5-5");
+    // What clb typed for its buttons (/rename, /model) is not among what ↑ goes back through.
+    assert_eq!(page.ok("history", json!({"id": id}))["prompts"], json!(["plan the release"]));
     // Not while a dialog is open.
     page.ok("send", json!({"id": id, "text": "perm"}));
     page.wait_kind(&id, "waiting");
@@ -1015,13 +1017,14 @@ fn workspaces_in_the_pages_data() {
     assert_eq!(page.ok("state", json!({}))["settings"]["keyboard"], false);
     assert!(std::fs::read_to_string(env.home.path().join("ui.json")).unwrap().contains("\"keyboard\":false"));
     assert_eq!(page.ok("settings-save", json!({"keyboard": true}))["keyboard"], true);
-    // Which folding parts of the list are open: "Closed sessions" open, "Not started by clb" folded, until changed.
+    // Which folding parts of the list are open: both folded ("Closed sessions", "Not started by clb"), until opened.
     let defaults = page.ok("state", json!({}))["settings"].clone();
-    assert_eq!((defaults["closed_open"].clone(), defaults["others_open"].clone()), (json!(true), json!(false)));
-    let now = page.ok("settings-save", json!({"closed_open": false, "nonsense": true}));
-    assert_eq!((now["closed_open"].clone(), now["keyboard"].clone(), now.get("nonsense").is_none()), (json!(false), json!(true), true));
-    assert_eq!(page.ok("state", json!({}))["settings"]["closed_open"], false);
-    page.ok("settings-save", json!({"closed_open": true}));
+    assert_eq!((defaults["closed_open"].clone(), defaults["others_open"].clone()), (json!(false), json!(false)));
+    let now = page.ok("settings-save", json!({"closed_open": true, "nonsense": true}));
+    assert_eq!((now["closed_open"].clone(), now["keyboard"].clone(), now.get("nonsense").is_none()), (json!(true), json!(true), true));
+    assert_eq!(page.ok("state", json!({}))["settings"]["closed_open"], true);
+    page.ok("settings-save", json!({"closed_open": false}));
+    assert_eq!(page.ok("state", json!({}))["settings"]["closed_open"], false, "folded again, and kept so");
     let first = page.ok("new", json!({"account": "main", "path": env.work_dir()}))["id"].as_str().unwrap().to_string();
     let second = page.ok("new", json!({"account": "main", "path": api}))["id"].as_str().unwrap().to_string();
     page.wait_kind(&first, "idle");
@@ -1036,6 +1039,105 @@ fn workspaces_in_the_pages_data() {
     assert_eq!(page.session(&first)["workspace"], spaces[1]["key"]);
     assert_eq!(page.session(&second)["workspace"], spaces[0]["key"]);
     assert_ne!(spaces[0]["key"], spaces[1]["key"]);
+}
+
+#[test]
+fn groups_order_and_history_through_the_page() {
+    let env = Env::new();
+    let api = env.work.path().join("api");
+    std::fs::create_dir(&api).unwrap();
+    let api = std::fs::canonicalize(&api).unwrap().display().to_string();
+    let page = Page::start(&env);
+    let start = |path: &str| {
+        let id = page.ok("new", json!({"account": "main", "path": path}))["id"].as_str().unwrap().to_string();
+        page.wait_kind(&id, "idle");
+        id
+    };
+    let (a, b, c) = (start(&env.work_dir()), start(&env.work_dir()), start(&api));
+    let running = || -> Vec<String> {
+        let state = page.ok("state", json!({}));
+        state["sessions"].as_array().unwrap().iter().filter(|s| s["kind"] != "ended").map(|s| s["id"].as_str().unwrap().to_string()).collect()
+    };
+    let spaces = || -> Vec<(String, bool, u64)> {
+        let state = page.ok("state", json!({}));
+        state["workspaces"].as_array().unwrap().iter().map(|w| (w["name"].as_str().unwrap().to_string(), w["group"].as_bool().unwrap(), w["open"].as_u64().unwrap())).collect()
+    };
+    let work_name = env.work.path().canonicalize().unwrap().file_name().unwrap().to_string_lossy().to_string();
+
+    // The order: oldest first (here all three started in the same second), until the user drags
+    // them into another.
+    let mut first = running();
+    first.sort();
+    let mut all = vec![a.clone(), b.clone(), c.clone()];
+    all.sort();
+    assert_eq!(first, all);
+    page.ok("order-save", json!({"ids": [c, a, b]}));
+    assert_eq!(running(), [c.clone(), a.clone(), b.clone()]);
+    assert_eq!(page.api("order-save", json!({"ids": [a, "../x"]})).0, 400);
+    assert_eq!(page.api("order-save", json!({"ids": [a, "zzzz"]})).0, 400, "not a session");
+    assert_eq!(running(), [c.clone(), a.clone(), b.clone()], "nothing was changed by a refused order");
+
+    // A group of the user's own: its sessions are in it, and not in their folders' workspaces.
+    let key = page.ok("ws-group", json!({"name": " Review ", "ids": [a, c]}))["key"].as_str().unwrap().to_string();
+    assert!(key.starts_with('g') && key.len() == 7, "{key}");
+    assert_eq!(spaces(), [("Review".to_string(), true, 2), (work_name.clone(), false, 1)], "the api folder has no session outside the group");
+    let in_group = page.session(&a);
+    assert_eq!((in_group["workspace"].as_str(), in_group["folder"].as_str()), (Some(key.as_str()), Some(work_name.as_str())));
+    assert_ne!(in_group["folder_key"], in_group["workspace"]);
+    assert_eq!(page.session(&b)["workspace"], page.session(&b)["folder_key"]);
+    assert_eq!(page.api("ws-group", json!({"name": "review", "ids": []})).0, 400, "that name is taken");
+    assert_eq!(page.api("ws-group", json!({"key": "g000000", "ids": [b]})).0, 400, "no such group");
+    assert_eq!(page.api("ws-group", json!({"name": "  ", "ids": [b]})).0, 400);
+    assert_eq!(page.api("ws-group", json!({"name": "All", "ids": [b]})).0, 400);
+    assert_eq!(page.api("ws-group", json!({"name": "other", "ids": ["../../etc"]})).0, 400);
+    // An empty group is kept, and shown.
+    let empty = page.ok("ws-group", json!({"name": "later", "ids": []}))["key"].as_str().unwrap().to_string();
+    assert_eq!(spaces()[1], ("later".to_string(), true, 0));
+    page.ok("ws-rename", json!({"key": key, "name": "Checks"}));
+    assert_eq!(page.api("ws-rename", json!({"key": key, "name": "later"})).0, 400);
+    assert_eq!(page.ok("ws-drop", json!({"key": empty}))["sessions"], 0);
+    assert_eq!(page.api("ws-drop", json!({"key": empty})).0, 400);
+    // The command line sees the same.
+    let listing = env.ok(&["ws"]);
+    assert!(listing.contains("Checks") && listing.contains("(your group)"), "{listing}");
+    let only = env.ok(&["ls", "-w", "checks"]);
+    assert!(only.contains(&a) && only.contains(&c) && !only.contains(&b), "{only}");
+    env.ok(&["ws", "ungroup", &c]);
+    assert_eq!(page.session(&c)["workspace"], page.session(&c)["folder_key"]);
+    assert_eq!(page.ok("ws-ungroup", json!({"ids": [c]}))["taken"], 0);
+
+    // What was sent to a session, newest first, each once: ↑ in the message box.
+    assert_eq!(page.ok("history", json!({"id": a}))["prompts"], json!([]));
+    for text in ["fix the tests", "now the docs", "fix the tests"] {
+        page.ok("send", json!({"id": a, "text": text}));
+        page.wait_result(&a, &format!("echo: {text}"));
+    }
+    assert_eq!(page.ok("history", json!({"id": a}))["prompts"], json!(["fix the tests", "now the docs"]));
+    assert_eq!(page.api("history", json!({"id": "../x"})).0, 400);
+
+    // Resumed, it keeps its prompts, its group and its place.
+    page.ok("close", json!({"id": a}));
+    page.wait_kind(&a, "ended");
+    let again = page.ok("resume", json!({"id": a}))["id"].as_str().unwrap().to_string();
+    page.wait_kind(&again, "idle");
+    assert_eq!(page.ok("history", json!({"id": again}))["prompts"], json!(["fix the tests", "now the docs"]));
+    assert_eq!(page.session(&again)["workspace"], json!(key));
+    assert_eq!(running(), [c.clone(), again.clone(), b.clone()]);
+
+    // Removing the group closes nothing: its session is back in its folder's workspace.
+    let dropped = page.ok("ws-drop", json!({"key": key}));
+    assert_eq!((dropped["name"].as_str(), dropped["sessions"].as_u64()), (Some("Checks"), Some(1)));
+    assert_eq!(page.session(&again)["kind"], "idle");
+    assert_eq!(page.session(&again)["workspace"], page.session(&again)["folder_key"]);
+
+    // A forgotten session leaves the order.
+    page.ok("close", json!({"id": b}));
+    page.wait_kind(&b, "ended");
+    page.ok("forget", json!({"id": b}));
+    page.ok("state", json!({}));
+    let layout = std::fs::read_to_string(env.home.path().join("layout.json")).unwrap();
+    assert!(!layout.contains(&b) && layout.contains(&again), "{layout}");
+    assert_eq!(std::fs::metadata(env.home.path().join("layout.json")).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
 #[test]

@@ -528,14 +528,19 @@ try {
   await shot('8-ended');
 
   // Closed sessions: their own place on the left, with Resume and Forget on each one.
-  check(await js(`!document.getElementById('ended-box').hidden && document.getElementById('ended-box').open && document.querySelector('#ended-box summary').textContent.startsWith('Closed sessions')`), 'closed sessions have their own place in the list');
+  check(await js(`!document.getElementById('ended-box').hidden && !document.getElementById('ended-box').open && document.querySelector('#ended-box summary').textContent.startsWith('Closed sessions')`), 'closed sessions have their own place in the list, folded until it is opened');
+  await js(`document.querySelector('#ended-box summary').click()`);
+  await until(`document.getElementById('ended-box').open`, 'a click unfolds Closed sessions');
   check(await js(`[...document.querySelectorAll('#ended .closed-actions button')].map(b => b.textContent).join(',') === 'Resume,Forget' && document.querySelector('#ended .session[aria-current="true"]').parentElement.querySelector('.closed-actions')`), 'the chosen closed session has Resume and Forget right under it', await js(`[...document.querySelectorAll('#ended .closed-actions button')].map(b => b.textContent).join(',')`));
   check(await js(`document.querySelector('#ended .session-meta').textContent.includes('closed ')`), 'it says when it was closed');
   check(await js(`!document.getElementById('btn-resume').hidden`), 'the closed session itself offers Resume too');
   // Folded or unfolded, as it was left, also after the page is opened again.
   await js(`document.querySelector('#ended-box summary').click()`);
   await until(`!document.getElementById('ended-box').open`, 'Closed sessions can be folded');
-  await sleep(500);
+  // Folded it stays, also while the list is looked at again every two seconds.
+  let unfolded = false;
+  for (let i = 0; i < 20; i += 1) { if (await js(`document.getElementById('ended-box').open`)) unfolded = true; await sleep(150); }
+  check(!unfolded, 'once folded, Closed sessions does not unfold by itself');
   // (Opened again with no session chosen.)
   await js(`sessionStorage.removeItem('clb-selected')`);
   await send('Page.reload');
@@ -644,6 +649,112 @@ try {
   await until(`document.getElementById('dlg-new').open && !document.getElementById('dlg-new').classList.contains('in-space') && document.getElementById('new-title').textContent === 'New session' && getComputedStyle(document.getElementById('new-path')).display !== 'none'`, 'New session in the top line asks for everything');
   await click('#new-cancel');
 
+  // A dot of each state sits on the same line as the others (an error's dot too).
+  check(await js(`(() => { const box = document.querySelector('#workspaces .workspace .dots'); const one = (state) => { const d = document.createElement('span'); d.className = 'dot ' + state; box.append(d); return d; }; const idle = one('idle'); const bad = one('error'); const busy = one('working'); const tops = [idle, bad, busy].map(d => Math.round(d.getBoundingClientRect().top)); const ok = tops[0] === tops[1] && tops[1] === tops[2] && getComputedStyle(bad).marginTop === '0px'; [idle, bad, busy].forEach(d => d.remove()); return ok; })()`), 'an error\'s dot is in line with the other dots');
+
+  // ↑ and ↓ in the message box: what was sent to this session before, newest first, as in a terminal.
+  await sendPrompt('first prompt');
+  await until(`document.getElementById('screen').textContent.includes('echo: first prompt')`, 'a first prompt is answered');
+  await sendPrompt('second prompt');
+  await until(`document.getElementById('screen').textContent.includes('echo: second prompt')`, 'a second one too');
+  const arrow = (key) => js(`(() => { const box = document.getElementById('text'); box.focus(); return box.dispatchEvent(new KeyboardEvent('keydown', {key: '${key}', bubbles: true, cancelable: true})); })()`);
+  await typeInto('text', 'half writ');
+  await js(`document.getElementById('text').setSelectionRange(0, 0)`);
+  await arrow('ArrowUp');
+  await until(`document.getElementById('text').value === 'second prompt'`, '↑ brings back the last prompt sent');
+  await arrow('ArrowUp');
+  await until(`document.getElementById('text').value === 'first prompt'`, '↑ again, the one before it');
+  await arrow('ArrowUp');
+  await sleep(300);
+  check(await js(`document.getElementById('text').value === 'first prompt'`), 'there is nothing older: it stays');
+  await arrow('ArrowDown');
+  await until(`document.getElementById('text').value === 'second prompt'`, '↓ goes forward again');
+  await arrow('ArrowDown');
+  await until(`document.getElementById('text').value === 'half writ'`, 'and past the newest, back to what was being written');
+  await typeInto('text', '');
+
+  // The order of the running sessions: dragged with the mouse, and kept.
+  const order = `[...document.querySelectorAll('#sessions > li')].map(li => li.dataset.id).join(',')`;
+  const before = (await js(order)).split(',');
+  check(before.length === 3 && before.every(Boolean), 'three running sessions, each with its id', before);
+  const centre = (selector) => js(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, r.top, r.height]; })()`);
+  const mouse = (type, x, y) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
+  const lastCard = `#sessions > li[data-id="${before[2]}"] .session`;
+  {
+    const [x, , top] = await centre(`#sessions > li[data-id="${before[0]}"] .session`);
+    const [lx, ly] = await centre(lastCard);
+    // Halfway: the card waits faded where it would go, and a copy follows the pointer.
+    await mouse('mousePressed', lx, ly);
+    for (let i = 1; i <= 10; i += 1) { await mouse('mouseMoved', lx, ly + (top + 4 - ly) * i / 10); await sleep(16); }
+    await sleep(150);
+    check(await js(`!!document.querySelector('.drag-ghost') && document.querySelector('#sessions > li.dragging').dataset.id === ${JSON.stringify(before[2])} && document.querySelector('#sessions > li').dataset.id === ${JSON.stringify(before[2])}`), 'while it is dragged, a copy follows the pointer and the card waits where it would go');
+    await shot('9e-dragging');
+    await mouse('mouseReleased', x, top + 4);
+    await sleep(500);
+  }
+  const wanted = [before[2], before[0], before[1]].join(',');
+  await until(`${order} === ${JSON.stringify(wanted)} && !document.querySelector('.drag-ghost')`, 'dropped at the top, the last session is first');
+  check(await js(`document.getElementById('p-tag').textContent.includes('from the plus')`), 'the drag did not choose another session');
+  await sleep(2500);
+  check(await js(order) === wanted, 'the order is kept when the list is looked at again', await js(order));
+  await send('Page.reload');
+  await until(`document.querySelectorAll('#sessions > li').length === 3 && ${order} === ${JSON.stringify(wanted)}`, 'and after the page is opened again');
+  // Alt+↓ on a card moves it one place down.
+  await js(`(() => { const card = document.querySelector('#sessions > li .session'); card.focus(); card.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true})); })()`);
+  await until(`${order} === ${JSON.stringify([before[0], before[2], before[1]].join(','))}`, 'Alt+↓ on a card moves it one place down');
+
+  // Groups of your own: a workspace that is not a folder; a session dragged onto it is in it only.
+  check(await js(`!!document.querySelector('#workspaces .ws-new')`), 'the workspaces offer a new group');
+  await click('#workspaces .ws-new');
+  await until(`document.getElementById('dlg-group').open && document.getElementById('group-drop').hidden && document.activeElement === document.getElementById('group-name')`, '+ Group asks for a name');
+  await typeInto('group-name', 'all');
+  await click('#group-save');
+  await until(`!document.getElementById('group-error').hidden && document.getElementById('group-error').textContent.includes('All')`, '"All" is not a name a group can have');
+  await typeInto('group-name', 'Review');
+  await click('#group-save');
+  await until(`!document.getElementById('dlg-group').open && ${spaces} === 'All3|Review0|project-a1|project-b2' && !!document.querySelector('#workspaces .workspace.group')`, 'the new group is shown first, empty');
+  {
+    const projectA = await js(`[...document.querySelectorAll('#sessions > li')].find(li => li.textContent.includes('project-a')).dataset.id`);
+    const [gx, gy] = await centre('#workspaces .workspace.group');
+    const [ax, ay] = await centre(`#sessions > li[data-id="${projectA}"] .session`);
+    await mouse('mousePressed', ax, ay);
+    for (let i = 1; i <= 12; i += 1) { await mouse('mouseMoved', ax + (gx - ax) * i / 12, ay + (gy - ay) * i / 12); await sleep(16); }
+    await sleep(150);
+    check(await js(`document.querySelector('#workspaces .workspace.group').classList.contains('drop-here')`), 'a group under the dragged card is outlined');
+    await shot('9f-drop-on-group');
+    await mouse('mouseReleased', gx, gy);
+    await until(`${spaces} === 'All3|Review1|project-b2'`, 'dropped onto the group, the session is in it, and not in its folder\'s workspace any more');
+    await sleep(500);
+    await pick('Review');
+    await until(`document.querySelectorAll('#sessions .session').length === 1 && document.querySelector('#sessions > li').dataset.id === ${JSON.stringify(projectA)} && document.getElementById('p-path').textContent.endsWith('project-a')`, 'the group shows its session');
+    check(await js(`[...document.querySelectorAll('#sessions .session .tag')].some(t => t.textContent === 'project-a' && !t.classList.contains('space'))`), 'in a group each card names its folder');
+    check(await js(`document.getElementById('p-group').selectedOptions[0].textContent === 'Review' && [...document.getElementById('p-group').options].map(o => o.textContent).join('|') === 'project-a (its folder)|Review|New group…'`), 'the panel says which workspace it is in, and offers the others', await js(`[...document.getElementById('p-group').options].map(o => o.textContent).join('|')`));
+    await shot('9g-group');
+    // Through the panel, back to its folder.
+    await js(`(() => { const s = document.getElementById('p-group'); s.value = ''; s.dispatchEvent(new Event('change', {bubbles: true})); })()`);
+    await until(`${spaces} === 'All3|Review0|project-a1|project-b2'`, 'the panel takes it out of the group again');
+    await until(`document.querySelectorAll('#sessions .session').length === 0 && document.getElementById('no-sessions').textContent.includes('drag a session onto Review')`, 'an empty group says how to fill it');
+    await pick('All');
+    // Through the panel, into the group.
+    await js(`[...document.querySelectorAll('#sessions > li')].find(li => li.dataset.id === ${JSON.stringify(projectA)}).querySelector('.session').click()`);
+    await until(`document.getElementById('p-path').textContent.endsWith('project-a')`, 'the session is chosen again');
+    const reviewKey = await js(`document.querySelector('#workspaces .workspace.group').dataset.key`);
+    await js(`(() => { const s = document.getElementById('p-group'); s.value = ${JSON.stringify(reviewKey)}; s.dispatchEvent(new Event('change', {bubbles: true})); })()`);
+    await until(`${spaces} === 'All3|Review1|project-b2'`, 'and the panel puts it into the group');
+  }
+  // ✎: rename the group, or remove it (its sessions go back to their folders; none is closed).
+  await click('#workspaces .ws-edit');
+  await until(`document.getElementById('dlg-group').open && document.getElementById('group-name').value === 'Review' && !document.getElementById('group-drop').hidden`, '✎ opens the group to rename or remove it');
+  await typeInto('group-name', 'Checks');
+  await click('#group-save');
+  await until(`${spaces} === 'All3|Checks1|project-b2'`, 'the group is renamed');
+  await click('#workspaces .ws-edit');
+  await until(`document.getElementById('dlg-group').open`, 'opened again');
+  await click('#group-drop');
+  await until(`document.getElementById('dlg-confirm').open && document.getElementById('confirm-text').textContent.includes('back in its folder\\'s workspace; it is not closed')`, 'removing a group asks first, and says its session is not closed');
+  await click('#confirm-yes');
+  await until(`!document.getElementById('dlg-group').open && ${spaces} === 'All3|project-a1|project-b2' && document.querySelectorAll('#sessions .session').length === 3`, 'the group is removed and its session is back in its folder');
+
   // All accounts (clb accounts --all, add, login, show, hide).
   const rowOf = (name) => `[...document.querySelectorAll('#acc-list .acc-row')].find(r => r.querySelector('.acc-name').textContent === '${name}')`;
   await click('#btn-accounts');
@@ -684,9 +795,9 @@ try {
 
   // A refused send (a dialog is open) is answered with 409 on purpose; the browser logs that.
   // So is the refused folder name above (400).
-  // Refusals the checks above caused on purpose: a wrong folder name and a wrong token (400), a
-  // flag that needs a yes (409). After the page is stopped, its regular questions cannot connect.
-  const expected = [['409', '/api/send'], ['400', '/api/folder-add'], ['400', '/api/telegram-save'], ['409', '/api/new'], ['409', '/api/hints'], ['400', '/api/snippet-save'], ['400', '/api/account-add'], ['ERR_CONNECTION_REFUSED', ''], ['ERR_EMPTY_RESPONSE', '']];
+  // Refusals the checks above caused on purpose: a wrong folder name, a wrong token and a group
+  // called "all" (400), a flag that needs a yes (409). After the page is stopped, its regular questions cannot connect.
+  const expected = [['409', '/api/send'], ['400', '/api/folder-add'], ['400', '/api/telegram-save'], ['409', '/api/new'], ['409', '/api/hints'], ['400', '/api/snippet-save'], ['400', '/api/account-add'], ['400', '/api/ws-group'], ['ERR_CONNECTION_REFUSED', ''], ['ERR_EMPTY_RESPONSE', '']];
   const real = problems.filter((p) => !expected.some(([code, path]) => p.includes(code) && p.includes(path)));
   check(real.length === 0, 'the browser reported no errors or blocked content', real);
   ws.close();

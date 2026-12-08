@@ -104,7 +104,7 @@ pub fn set_model(ctx: &Ctx, id: &str, name: Option<&str>, origin: &str) -> Resul
         Some(name) => bail!("{name:?} does not look like a model name (for example: opus, sonnet, haiku)"),
         None => "/model".to_string(),
     };
-    input::send_text(ctx, id, &command, origin, false)
+    input::send_command(ctx, id, &command, origin)
 }
 
 #[cfg(test)]

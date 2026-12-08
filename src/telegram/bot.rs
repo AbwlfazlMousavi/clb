@@ -451,7 +451,7 @@ impl Bot {
                 // The only open session, of the chosen workspace when one is chosen.
                 let views = registry::list(&self.ctx, false);
                 let space = self.current_workspace(&views);
-                let open: Vec<&SessionView> = views.iter().filter(|v| v.alive && space.as_ref().map_or(true, |w| w.path == v.meta.cwd)).collect();
+                let open: Vec<&SessionView> = views.iter().filter(|v| v.alive && space.as_ref().map_or(true, |w| w.has(v))).collect();
                 (open.len() == 1).then(|| open[0].meta.id.clone())
             })
     }
@@ -487,7 +487,7 @@ impl Bot {
             .map(|w| vec![(format!("{}{}", if current.as_ref() == Some(&w.key) { "✓ " } else { "" }, one_line(&workspace::line(w), 56)), data("ws", "", 0, &w.key))])
             .collect();
         rows.push(vec![(format!("{}All sessions", if current.is_none() { "✓ " } else { "" }), data("ws", "", 0, "")), btn("Menu", "m", "", "")]);
-        self.show(at, "<b>Workspaces</b> · one per folder", &rows);
+        self.show(at, "<b>Workspaces</b> · one per folder, and your own groups", &rows);
     }
 
     /// Leave every "the next message is …" step.
@@ -1030,7 +1030,7 @@ impl Bot {
             // New session: the folder of the chosen workspace.
             "nw" => {
                 let views = registry::list(&self.ctx, false);
-                match self.current_workspace(&views) {
+                match self.current_workspace(&views).filter(|w| !w.group) {
                     Some(space) => self.wizard_path(&space.path, at),
                     None => self.wizard_start(at),
                 }
@@ -1305,7 +1305,7 @@ impl Bot {
         let spaces = self.workspaces(views);
         let current = self.current_workspace(views);
         let open: Vec<SessionView> =
-            views.iter().filter(|v| v.status != Status::Exited).filter(|v| current.as_ref().map_or(true, |w| w.path == v.meta.cwd)).cloned().collect();
+            views.iter().filter(|v| v.status != Status::Exited).filter(|v| current.as_ref().map_or(true, |w| w.has(v))).cloned().collect();
         let waiting = open.iter().filter(|v| v.status.is_waiting() || v.status == Status::NeedsAttention).count();
         let mut text = String::from("<b>clb</b>");
         if let Some(space) = &current {
@@ -1379,7 +1379,7 @@ impl Bot {
         let mut text = String::from("<b>Sessions</b>");
         // Of the chosen workspace only.
         if let Some(space) = self.current_workspace(&views) {
-            views.retain(|v| v.meta.cwd == space.path);
+            views.retain(|v| space.has(v));
             text.push_str(&format!(" · {}", escape(&space.name)));
         }
         let mut rows: Rows = Vec::new();
@@ -1944,8 +1944,8 @@ impl Bot {
         self.wizard.account = Some(account.clone());
         self.saved = crate::folders::load(&self.ctx);
         let mut rows: Rows = Vec::new();
-        // The chosen workspace's own folder first.
-        if let Some(space) = self.current_workspace(&registry::list(&self.ctx, false)) {
+        // The chosen workspace's own folder first (a group of the user's own has no folder).
+        if let Some(space) = self.current_workspace(&registry::list(&self.ctx, false)).filter(|w| !w.group) {
             rows.push(vec![(format!("▣ {} · this workspace", one_line(&space.name, 30)), data("nw", "", 0, ""))]);
         }
         // Saved folders first, by name; then the folders used most recently.

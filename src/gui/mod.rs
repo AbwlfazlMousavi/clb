@@ -119,7 +119,7 @@ pub const PARITY: &[(&str, &[&str])] = &[
     ("accounts", &["state", "doctor", "accounts-rescan", "accounts-all", "account-add", "account-login", "account-show"]),
     ("new", &["new", "attach"]),
     ("ls", &["state", "others"]),
-    ("ws", &["state"]),
+    ("ws", &["state", "ws-group", "ws-ungroup", "ws-rename", "ws-drop"]),
     ("hw", &["state"]),
     ("usage", &["usage-read"]),
     ("attach", &["attach"]),
@@ -481,6 +481,60 @@ fn api(app: &App, name: &str, body: &Value) -> Answer {
                 Err(e) => Err(fail(400, e)),
             }
         }
+        // `clb ws group`: sessions into a group of the user's own. By its handle (it must still be
+        // there), or by a name (a new group when there is none by that name; no sessions makes an
+        // empty one).
+        "ws-group" => {
+            let ids = session_ids(app, body)?;
+            let key = body.get("key").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let name = body.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let key = crate::layout::edit(&ctx.paths.home, |l| {
+                if !key.is_empty() {
+                    if l.find(&key).map(|g| g.key.clone()) != Some(key.clone()) {
+                        anyhow::bail!("that group is no longer there");
+                    }
+                    return l.put(&key, &ids);
+                }
+                match l.find(&name) {
+                    Some(g) if ids.is_empty() => anyhow::bail!("there is a group called {:?} already", g.name),
+                    _ => l.put(&name, &ids),
+                }
+            })
+            .map_err(|e| fail(400, e))?;
+            Ok(json!({"key": key}))
+        }
+        // `clb ws ungroup`: back to their folders' workspaces.
+        "ws-ungroup" => {
+            let ids = session_ids(app, body)?;
+            let taken = crate::layout::edit(&ctx.paths.home, |l| Ok(l.take_out(&ids))).map_err(|e| fail(400, e))?;
+            Ok(json!({"taken": taken}))
+        }
+        "ws-rename" => {
+            let key = body.get("key").and_then(Value::as_str).unwrap_or("");
+            let name = body.get("name").and_then(Value::as_str).unwrap_or("");
+            crate::layout::edit(&ctx.paths.home, |l| l.rename(key, name)).map_err(|e| fail(400, e))?;
+            Ok(json!({"key": key}))
+        }
+        "ws-drop" => {
+            let key = body.get("key").and_then(Value::as_str).unwrap_or("");
+            let dropped = crate::layout::edit(&ctx.paths.home, |l| l.drop_group(key)).map_err(|e| fail(400, e))?;
+            Ok(json!({"name": dropped.name, "sessions": dropped.sessions.len()}))
+        }
+        // The running sessions in the order the user dragged them into.
+        "order-save" => {
+            let ids = session_ids(app, body)?;
+            crate::layout::edit(&ctx.paths.home, |l| {
+                l.set_order(&ids);
+                Ok(())
+            })
+            .map_err(|e| fail(400, e))?;
+            Ok(json!({"saved": ids.len()}))
+        }
+        // What was sent to a session, newest first: ↑ in the message box goes back through it.
+        "history" => {
+            let view = session(app, body)?;
+            Ok(json!({"id": view.meta.id, "prompts": crate::prompts::of(&ctx.paths.session_dir(&view.meta.id))}))
+        }
         // The page's own settings.
         "settings-save" => {
             let mut now = settings(ctx);
@@ -804,10 +858,24 @@ fn session(app: &App, body: &Value) -> std::result::Result<SessionView, (u16, Va
     registry::get(&app.ctx(), id).map_err(|_| fail(404, "that session no longer exists"))
 }
 
+/// The sessions a request names (`ids`): each one must be a session clb knows.
+fn session_ids(app: &App, body: &Value) -> std::result::Result<Vec<String>, (u16, Value)> {
+    let ctx = app.ctx();
+    let mut ids = Vec::new();
+    for id in body.get("ids").and_then(Value::as_array).into_iter().flatten() {
+        let id = id.as_str().unwrap_or("");
+        if !registry::valid_id(id) || !ctx.paths.session_dir(id).exists() {
+            return Err(fail(400, format!("{id:?} is not a session")));
+        }
+        ids.push(id.to_string());
+    }
+    Ok(ids)
+}
+
 /// The page's own settings (`ui.json` in clb's home), each a yes or no, with its default:
 /// `keyboard`: the keyboard's arrow keys, Tab and Space go to the session's screen;
 /// `closed_open` / `others_open`: "Closed sessions" / "Not started by clb" are unfolded.
-const SETTINGS: &[(&str, bool)] = &[("keyboard", true), ("closed_open", true), ("others_open", false)];
+const SETTINGS: &[(&str, bool)] = &[("keyboard", true), ("closed_open", false), ("others_open", false)];
 
 fn settings(ctx: &Ctx) -> Value {
     let saved: Value = std::fs::read_to_string(ctx.paths.home.join("ui.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_else(|| json!({}));
@@ -839,11 +907,20 @@ fn state(app: &App) -> Value {
     app.reload_if_changed();
     let ctx = app.ctx();
     let ctx = &ctx;
-    let views = {
+    let mut views = {
         let mut cache = app.cache.lock().unwrap_or_else(|p| p.into_inner());
         cache.refresh(ctx);
         cache.views(ctx, true)
     };
+    // How the user arranged them: their groups, and the running sessions in their own order (the
+    // ones never moved follow, oldest first). A forgotten session leaves both.
+    let mut layout = crate::layout::load(&ctx.paths.home);
+    if layout.prune(|id| registry::valid_id(id) && ctx.paths.session_dir(id).exists()) {
+        let _ = crate::layout::save(&ctx.paths.home, &layout);
+    }
+    views.sort_by_key(|v| layout.position(&v.meta.id).unwrap_or(usize::MAX));
+    let spaces = crate::workspace::named(&views, &folders::load(ctx), &layout);
+    let saved_folders = folders::load(ctx);
     let now = now_secs();
     let window = |w: &Option<usage::Window>| match w {
         Some(w) => json!({"pct": w.pct, "resets_in": fmt_dur(w.resets_at.saturating_sub(now))}),
@@ -893,8 +970,10 @@ fn state(app: &App) -> Value {
                 // Claude runs headless (claude -p) in it: no screen of Claude's own, see `headless`.
                 "headless": v.meta.headless,
                 "cwd": short_path(Path::new(&v.meta.cwd)),
-                // The sessions of one folder are one workspace (`clb ws`).
-                "workspace": crate::workspace::key(&v.meta.cwd),
+                // The sessions of one folder are one workspace (`clb ws`), unless it is in a group.
+                "workspace": spaces.iter().find(|w| w.has(v)).map_or_else(|| crate::workspace::key(&v.meta.cwd), |w| w.key.clone()),
+                "folder": crate::workspace::folder_name(&v.meta.cwd, &saved_folders),
+                "folder_key": crate::workspace::key(&v.meta.cwd),
                 "status": v.status.label(),
                 "kind": kind(&v.status),
                 "alive": v.alive,
@@ -910,9 +989,12 @@ fn state(app: &App) -> Value {
         .iter()
         .map(|f| json!({"name": f.name, "path": short_path(Path::new(&f.path)), "exists": Path::new(&f.path).is_dir()}))
         .collect();
-    let workspaces: Vec<Value> = crate::workspace::list(ctx, &views)
+    let workspaces: Vec<Value> = spaces
         .iter()
-        .map(|w| json!({"key": w.key, "name": w.name, "path": short_path(Path::new(&w.path)), "dir": w.path, "open": w.open, "working": w.working, "waiting": w.waiting, "closed": w.closed}))
+        .map(|w| {
+            let path = if w.group { String::new() } else { short_path(Path::new(&w.path)) };
+            json!({"key": w.key, "name": w.name, "group": w.group, "path": path, "dir": w.path, "open": w.open, "working": w.working, "waiting": w.waiting, "closed": w.closed})
+        })
         .collect();
     json!({
         "version": env!("CARGO_PKG_VERSION"),

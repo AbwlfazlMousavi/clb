@@ -45,7 +45,7 @@ pub fn rename(ctx: &Ctx, id: &str, name: &str, origin: &str) -> Result<Renamed> 
             note = Some("a dialog is open in the session, so Claude itself still has the old name; clb shows the new one".to_string());
         } else {
             // While Claude is busy, the CLI keeps the command and runs it when the turn ends.
-            match input::send_text(ctx, id, &format!("/rename {wanted}"), origin, false) {
+            match input::send_command(ctx, id, &format!("/rename {wanted}"), origin) {
                 Ok(_) => told_claude = true,
                 Err(e) => note = Some(format!("Claude itself still has the old name ({e}); clb shows the new one")),
             }

@@ -97,7 +97,7 @@ pub fn read(ctx: &Ctx, id: &str, origin: &str) -> Result<Vec<Bar>> {
     if dialog::looks_open(&screen::peek(ctx, &name)?) {
         bail!("a dialog is open in session {id}");
     }
-    input::send_text(ctx, id, "/usage", origin, false)?;
+    input::send_command(ctx, id, "/usage", origin)?;
     // The numbers come from Claude's servers: give them a few seconds.
     let mut bars: Vec<Bar> = Vec::new();
     let mut same = 0;
