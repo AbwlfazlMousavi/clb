@@ -1,4 +1,4 @@
-use crate::config::{Account, Config, Ctx};
+use crate::config::{Account, Config, Ctx, Provider};
 use crate::shell;
 use crate::util::{home_dir, short_path};
 use anyhow::{bail, Context, Result};
@@ -52,7 +52,7 @@ pub fn folder_id(path: &str) -> String {
 pub fn discover(home: &Path) -> Vec<Account> {
     let mut found = Vec::new();
     if home.join(".claude").is_dir() {
-        found.push(Account { name: "claude".to_string(), config_dir: String::new(), usage_key: "claude".to_string(), hidden: false, headless: false });
+        found.push(Account { name: "claude".to_string(), config_dir: String::new(), usage_key: "claude".to_string(), ..Default::default() });
     }
     let mut numbered: Vec<(u32, String)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(home) {
@@ -67,7 +67,22 @@ pub fn discover(home: &Path) -> Vec<Account> {
     }
     numbered.sort();
     for (n, dir) in numbered {
-        found.push(Account { name: format!("claude{n}"), usage_key: folder_id(&dir), config_dir: dir, hidden: false, headless: false });
+        found.push(Account { name: format!("claude{n}"), usage_key: folder_id(&dir), config_dir: dir, ..Default::default() });
+    }
+    let mut homes = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(home) {
+        for entry in entries.flatten() {
+            let base = entry.file_name().to_string_lossy().to_string();
+            let n = if base == ".codex" { None }
+                else if let Some(n) = base.strip_prefix(".codex-account-").and_then(|n| n.parse::<u32>().ok()) { Some(n) }
+                else { continue };
+            if entry.path().is_dir() { homes.push((n, entry.path().display().to_string())); }
+        }
+    }
+    homes.sort();
+    for (n, config_dir) in homes {
+        let name = n.map_or_else(|| "codex".into(), |n| format!("codex{n}"));
+        found.push(Account { provider: Provider::Codex, name, usage_key: folder_id(&config_dir), config_dir, ..Default::default() });
     }
     found
 }
@@ -77,7 +92,7 @@ pub fn discover(home: &Path) -> Vec<Account> {
 pub fn rescan(ctx: &Ctx) -> Result<Vec<Account>> {
     let mut added: Vec<Account> = Vec::new();
     for mut found in discover(&crate::util::home_dir()) {
-        if ctx.cfg.accounts.iter().any(|a| a.config_dir == found.config_dir) {
+        if ctx.cfg.accounts.iter().any(|a| same_folder(&a.config_dir, &found.config_dir)) {
             continue;
         }
         if logged_in(&ctx.cfg, &found) != Some(true) {
@@ -94,13 +109,24 @@ pub fn rescan(ctx: &Ctx) -> Result<Vec<Account>> {
     }
     Config::add_accounts(&ctx.paths, &added)?;
     // Their usage, as for the accounts that were there when the usage feed was installed.
-    for account in &added {
+    for account in added.iter().filter(|a| a.provider == Provider::Claude) {
         crate::feed::wire(&ctx.cfg, &account.config_dir);
     }
     Ok(added)
 }
 
 /// A `claude` command for one account, with the session variables removed.
+pub fn codex_scrub() -> &'static [&'static str] {
+    &["CODEX_HOME", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"]
+}
+
+fn codex_command(cfg: &Config, dir: &str) -> Command {
+    let mut cmd = Command::new(&cfg.codex_bin);
+    for var in codex_scrub() { cmd.env_remove(var); }
+    cmd.env("CODEX_HOME", dir).stdin(Stdio::null());
+    cmd
+}
+
 pub fn claude_command(cfg: &Config, account: &Account) -> Command {
     claude_in(cfg, &account.config_dir)
 }
@@ -121,6 +147,10 @@ fn claude_in(cfg: &Config, config_dir: &str) -> Command {
 /// Whether the account is logged in, by the CLI's own `claude auth status` exit code.
 /// clb never looks at the login itself.
 pub fn logged_in(cfg: &Config, account: &Account) -> Option<bool> {
+    if account.provider == Provider::Codex {
+        return codex_command(cfg, &account.config_dir).args(["login", "status"])
+            .stdout(Stdio::null()).stderr(Stdio::null()).status().ok().map(|s| s.success());
+    }
     let status = claude_command(cfg, account)
         .args(["auth", "status"])
         .stdout(Stdio::null())
@@ -136,6 +166,7 @@ pub fn logged_in(cfg: &Config, account: &Account) -> Option<bool> {
 /// folder that a shell command of yours runs Claude with.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
+    pub provider: Provider,
     /// Its name in clb: the config's name, else the shell command's, else the folder's.
     pub name: String,
     /// "" = the default account (`~/.claude`, started with CLAUDE_CONFIG_DIR unset).
@@ -161,7 +192,7 @@ impl Found {
     }
 
     fn account(&self) -> Account {
-        Account { name: self.name.clone(), config_dir: self.config_dir.clone(), usage_key: folder_id(&self.config_dir), hidden: false, headless: false }
+        Account { provider: self.provider, name: self.name.clone(), config_dir: self.config_dir.clone(), usage_key: folder_id(&self.config_dir), ..Default::default() }
     }
 }
 
@@ -185,11 +216,14 @@ fn same_folder(a: &str, b: &str) -> bool {
 pub fn all(cfg: &Config) -> Vec<Found> {
     let home = home_dir();
     let commands = shell::commands(&home);
-    let command_for = |config_dir: &str| -> Option<String> {
+    let command_for = |config_dir: &str, provider: Provider| -> Option<String> {
+        if provider == Provider::Codex && same_folder(config_dir, &home.join(".codex").display().to_string()) {
+            return Some("codex".into());
+        }
         if config_dir.is_empty() || same_folder(config_dir, "") {
             return Some("claude".to_string());
         }
-        commands.iter().find(|c| same_folder(&c.config_dir, config_dir)).map(|c| c.name.clone())
+        commands.iter().find(|c| c.provider == provider && same_folder(&c.config_dir, config_dir)).map(|c| c.name.clone())
     };
     let mut found: Vec<Found> = cfg
         .accounts
@@ -197,18 +231,19 @@ pub fn all(cfg: &Config) -> Vec<Found> {
         .map(|a| Found {
             name: a.name.clone(),
             config_dir: a.config_dir.clone(),
-            command: command_for(&a.config_dir),
+            provider: a.provider,
+            command: command_for(&a.config_dir, a.provider),
             in_config: true,
             hidden: a.hidden,
             exists: folder_path(&a.config_dir).is_dir(),
         })
         .collect();
-    let add = |found: &mut Vec<Found>, wanted: String, config_dir: String| {
+    let add = |found: &mut Vec<Found>, wanted: String, config_dir: String, provider: Provider| {
         if found.iter().any(|f| same_folder(&f.config_dir, &config_dir)) {
             return;
         }
         let config_dir = if same_folder(&config_dir, "") { String::new() } else { config_dir };
-        let command = command_for(&config_dir);
+        let command = command_for(&config_dir, provider);
         let mut name = wanted.clone();
         let mut n = 2;
         while found.iter().any(|f| f.name == name) {
@@ -216,14 +251,14 @@ pub fn all(cfg: &Config) -> Vec<Found> {
             n += 1;
         }
         let exists = folder_path(&config_dir).is_dir();
-        found.push(Found { name, config_dir, command, in_config: false, hidden: false, exists });
+        found.push(Found { provider, name, config_dir, command, in_config: false, hidden: false, exists });
     };
     for account in discover(&home) {
-        let wanted = command_for(&account.config_dir).filter(|c| c != "claude" || account.config_dir.is_empty()).unwrap_or(account.name);
-        add(&mut found, wanted, account.config_dir);
+        let wanted = command_for(&account.config_dir, account.provider).filter(|c| c != "claude" || account.config_dir.is_empty()).unwrap_or(account.name);
+        add(&mut found, wanted, account.config_dir, account.provider);
     }
     for command in &commands {
-        add(&mut found, command.name.clone(), command.config_dir.clone());
+        add(&mut found, command.name.clone(), command.config_dir.clone(), command.provider);
     }
     found
 }
@@ -272,7 +307,11 @@ pub fn parse_status(text: &str, exit_ok: bool) -> Login {
 }
 
 /// Ask the CLI about one account's login.
-pub fn login_of(cfg: &Config, config_dir: &str) -> Login {
+pub fn login_of(cfg: &Config, found: &Found) -> Login {
+    if found.provider == Provider::Codex {
+        return Login { logged_in: logged_in(cfg, &found.account()), ..Default::default() };
+    }
+    let config_dir = &found.config_dir;
     let output = claude_in(cfg, config_dir).args(["auth", "status", "--json"]).stderr(Stdio::null()).output();
     match output {
         Ok(out) => parse_status(&String::from_utf8_lossy(&out.stdout), out.status.success()),
@@ -283,7 +322,7 @@ pub fn login_of(cfg: &Config, config_dir: &str) -> Login {
 /// Ask about every account at once (each question takes a fraction of a second).
 pub fn logins(cfg: &Config, found: &[Found]) -> Vec<Login> {
     std::thread::scope(|scope| {
-        let asks: Vec<_> = found.iter().map(|f| scope.spawn(move || if f.exists { login_of(cfg, &f.config_dir) } else { Login { logged_in: Some(false), ..Default::default() } })).collect();
+        let asks: Vec<_> = found.iter().map(|f| scope.spawn(move || if f.exists { login_of(cfg, f) } else { Login { logged_in: Some(false), ..Default::default() } })).collect();
         asks.into_iter().map(|ask| ask.join().unwrap_or_default()).collect()
     })
 }
@@ -295,7 +334,7 @@ pub fn find(cfg: &Config, name: &str) -> Result<Found> {
         return Ok(f.clone());
     }
     let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
-    bail!("no Claude account named {name:?} on this Mac (accounts: {})", names.join(", "))
+    bail!("no Claude or Codex account named {name:?} on this Mac (accounts: {})", names.join(", "))
 }
 
 /// Show an account in clb, or hide it. One that is on this Mac but not in clb's config yet is
@@ -318,7 +357,7 @@ pub fn set_shown(ctx: &Ctx, name: &str, shown: bool) -> Result<Shown> {
         Config::add_accounts(&ctx.paths, &[found.account()])?;
     }
     // Showing an account is also how one that was taken in without its usage gets it (doctor says so).
-    let feed = if shown { crate::feed::wire(&ctx.cfg, &found.config_dir) } else { crate::feed::Wired::NoFeed };
+    let feed = if shown && found.provider == Provider::Claude { crate::feed::wire(&ctx.cfg, &found.config_dir) } else { crate::feed::Wired::NoFeed };
     Ok(Shown { name: found.name, feed })
 }
 
@@ -333,22 +372,30 @@ pub fn valid_name(name: &str) -> bool {
 
 /// The folder a new account gets: `claude7` → `~/.claude-account-7`, `work` → `~/.claude-account-work`.
 pub fn default_folder(home: &Path, name: &str) -> PathBuf {
-    let rest = name.strip_prefix("claude").map(|r| r.trim_start_matches(['-', '_'])).filter(|r| !r.is_empty()).unwrap_or(name);
-    home.join(format!(".claude-account-{rest}"))
+    folder_for(home, name, Provider::Claude)
+}
+
+pub fn folder_for(home: &Path, name: &str, provider: Provider) -> PathBuf {
+    let bin = provider.bin();
+    let rest = name.strip_prefix(bin).map(|r| r.trim_start_matches(['-', '_'])).filter(|r| !r.is_empty()).unwrap_or(name);
+    home.join(format!(".{bin}-account-{rest}"))
 }
 
 /// The next free `claudeN` (from 2 on): no account, shell command, program or folder has it yet.
-pub fn next_name(cfg: &Config) -> String {
+pub fn next_name(cfg: &Config) -> String { next_for(cfg, Provider::Claude) }
+
+pub fn next_for(cfg: &Config, provider: Provider) -> String {
+    let bin = provider.bin();
     let home = home_dir();
     let found = all(cfg);
     (2..10_000)
-        .map(|n| format!("claude{n}"))
+        .map(|n| format!("{bin}{n}"))
         .find(|name| {
             !found.iter().any(|f| &f.name == name || f.command.as_deref() == Some(name.as_str()))
-                && !default_folder(&home, name).exists()
+                && !folder_for(&home, name, provider).exists()
                 && shell::taken(&home, name).is_none()
         })
-        .unwrap_or_else(|| "claude-new".to_string())
+        .unwrap_or_else(|| format!("{bin}-new"))
 }
 
 /// What `clb accounts add` did.
@@ -366,24 +413,24 @@ pub struct Created {
 /// A new Claude account: its own config folder, a shell command that runs Claude with it (in clb's
 /// block of the shell's startup file), and an entry in clb's config. Nothing is logged in: that is
 /// `claude auth login` for the new folder (`clb accounts login <name>`).
-pub fn create(ctx: &Ctx, name: Option<&str>, folder: Option<&str>, write_command: bool) -> Result<Created> {
+pub fn create(ctx: &Ctx, name: Option<&str>, folder: Option<&str>, write_command: bool, provider: Provider) -> Result<Created> {
     let home = home_dir();
     let name = match name.map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) => n.to_string(),
-        None => next_name(&ctx.cfg),
+        None => next_for(&ctx.cfg, provider),
     };
     if !valid_name(&name) {
         bail!("{name:?} cannot be an account's name: use a letter, then letters, digits, - or _ (at most 40)");
     }
-    if matches!(name.as_str(), "claude" | "clb") {
-        bail!("`{name}` is taken: the default account already runs as `claude`");
+    if matches!(name.as_str(), "claude" | "clb" | "codex") {
+        bail!("`{name}` is taken");
     }
     let found = all(&ctx.cfg);
     if let Some(f) = found.iter().find(|f| f.name == name) {
         if f.in_config {
             bail!("there is already an account named {name} ({})", f.folder());
         }
-        bail!("{name} is a Claude account on this Mac already ({}); `clb accounts show {name}` puts it into clb", f.folder());
+        bail!("{name} is a {:?} account on this Mac already ({}); `clb accounts show {name}` puts it into clb", f.provider, f.folder());
     }
     let dir = match folder.map(str::trim).filter(|d| !d.is_empty()) {
         Some(d) => {
@@ -394,9 +441,10 @@ pub fn create(ctx: &Ctx, name: Option<&str>, folder: Option<&str>, write_command
                 p
             }
         }
-        None => default_folder(&home, &name),
+        None => folder_for(&home, &name, provider),
     };
     let config_dir = dir.display().to_string().trim_end_matches('/').to_string();
+    if config_dir.is_empty() { bail!("choose a dedicated account folder"); }
     if same_folder(&config_dir, "") {
         bail!("~/.claude is the default account's folder, which clb has as `claude` already");
     }
@@ -430,16 +478,16 @@ pub fn create(ctx: &Ctx, name: Option<&str>, folder: Option<&str>, write_command
     }
     if let Some(rc) = &rc {
         let backup = ctx.paths.home.join(format!("{}.before-clb", rc.file_name().and_then(|n| n.to_str()).unwrap_or("rc").trim_start_matches('.')));
-        if let Err(e) = shell::add_command(rc, &name, &config_dir, &home, &backup) {
+        if let Err(e) = shell::add_command(rc, &name, &config_dir, &home, &backup, provider) {
             if !folder_existed {
                 let _ = std::fs::remove_dir(&dir);
             }
             return Err(e);
         }
     }
-    let account = Account { name: name.clone(), usage_key: folder_id(&config_dir), config_dir, hidden: false, headless: false };
+    let account = Account { provider, name: name.clone(), usage_key: folder_id(&config_dir), config_dir, ..Default::default() };
     Config::add_accounts(&ctx.paths, &[account.clone()])?;
-    let feed = crate::feed::wire(&ctx.cfg, &account.config_dir);
+    let feed = if provider == Provider::Claude { crate::feed::wire(&ctx.cfg, &account.config_dir) } else { crate::feed::Wired::NoFeed };
     let command = match (rc, existing) {
         (Some(rc), _) => Some((name, Some(rc))),
         (None, Some(c)) => Some((c.name, None)),
@@ -455,13 +503,17 @@ pub fn login_here(cfg: &Config, found: &Found) -> Result<i32> {
         std::fs::create_dir_all(&found.config_dir)?;
         std::fs::set_permissions(&found.config_dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    let status = claude_in(cfg, &found.config_dir)
-        .args(["auth", "login"])
+    let mut cmd = match found.provider {
+        Provider::Claude => claude_in(cfg, &found.config_dir),
+        Provider::Codex => codex_command(cfg, &found.config_dir),
+    };
+    if found.provider == Provider::Claude { cmd.arg("auth"); }
+    let status = cmd.arg("login")
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .status()
-        .with_context(|| format!("cannot run {}", cfg.claude_bin))?;
+        .with_context(|| format!("cannot run {}", found.provider.bin()))?;
     Ok(status.code().unwrap_or(1))
 }
 

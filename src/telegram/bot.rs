@@ -207,6 +207,7 @@ fn board_rows(views: &[SessionView]) -> String {
             let state = match &v.status {
                 Status::Starting => "starting",
                 Status::NeedsAttention => "look!",
+                Status::Running => "running",
                 Status::Idle => "idle",
                 Status::Busy => "busy",
                 Status::Background(what) if what.contains("shell") => "shell",
@@ -282,6 +283,7 @@ pub struct Bot {
     /// The accounts behind the buttons of "New session" (shown ones, by name).
     pickable: Vec<String>,
     /// The name a new account is about to get ("New account").
+    new_provider: crate::config::Provider,
     new_account: Option<String>,
     /// When the config file was last read: a change on the Mac (the page, `clb accounts`) is read again.
     config_seen: Option<std::time::SystemTime>,
@@ -333,6 +335,7 @@ impl Bot {
             last_scan: Instant::now(),
             last_locked_notice: None,
             pickable: Vec::new(),
+            new_provider: crate::config::Provider::Claude,
             new_account: None,
             config_seen: None,
         }
@@ -994,8 +997,9 @@ impl Bot {
                 self.all_accounts(at, &note);
                 String::new()
             }
-            "an" => {
+            "an" | "acx" => {
                 self.reset_steps();
+                self.new_provider = if p.action == "acx" { crate::config::Provider::Codex } else { crate::config::Provider::Claude };
                 self.account_new(at, None);
                 String::new()
             }
@@ -1640,7 +1644,7 @@ impl Bot {
             text.push_str(&format!("\n<i>{hidden} hidden: see All accounts.</i>"));
         }
         let rows: Rows = vec![
-            vec![btn("All accounts: show / hide", "aa", "", ""), btn("New account", "an", "", "")],
+            vec![btn("All accounts: show / hide", "aa", "", ""), btn("New account", "an", "", ""), btn("New Codex", "acx", "", "")],
             vec![btn("New session", "n", "", ""), btn("Menu", "m", "", "")],
         ];
         self.show(at, &text, &rows);
@@ -1679,7 +1683,7 @@ impl Bot {
         }
         let mut grid: Rows = buttons.chunks(2).map(|pair| pair.to_vec()).collect();
         grid.extend(rows);
-        grid.push(vec![btn("New account", "an", "", ""), btn("Check again", "aa", "", "")]);
+        grid.push(vec![btn("New account", "an", "", ""), btn("New Codex", "acx", "", ""), btn("Check again", "aa", "", "")]);
         grid.push(vec![btn("Accounts", "ac", "", ""), btn("Menu", "m", "", "")]);
         self.show(at, &text, &grid);
     }
@@ -1689,7 +1693,7 @@ impl Bot {
     fn account_new(&mut self, at: Option<i64>, typed: Option<&str>) {
         let name = match typed {
             Some(n) => n.trim().to_string(),
-            None => accounts::next_name(&self.ctx.cfg),
+            None => accounts::next_for(&self.ctx.cfg, self.new_provider),
         };
         if !accounts::valid_name(&name) {
             self.wizard.awaiting = Awaiting::AccountName;
@@ -1698,7 +1702,7 @@ impl Bot {
             return;
         }
         let home = crate::util::home_dir();
-        let folder = short_path(&accounts::default_folder(&home, &name));
+        let folder = short_path(&accounts::folder_for(&home, &name, self.new_provider));
         let command = match shell::rc_file(&home) {
             Some(rc) => format!("the command <code>{}</code> in <code>{}</code>", escape(&name), escape(&short_path(&rc))),
             None => "no shell command (clb writes them for zsh and bash only)".to_string(),
@@ -1717,7 +1721,7 @@ impl Bot {
             return self.account_new(at, None);
         };
         let write_command = shell::rc_file(&crate::util::home_dir()).is_some();
-        match accounts::create(&self.ctx, Some(name), None, write_command) {
+        match accounts::create(&self.ctx, Some(name), None, write_command, self.new_provider) {
             Ok(made) => {
                 self.reload_config();
                 let a = &made.account;

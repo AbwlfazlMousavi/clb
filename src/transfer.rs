@@ -217,6 +217,7 @@ pub fn move_to(ctx: &Ctx, id: &str, to: &str, origin: &str, allow_risky: bool) -
     if target.name == old.meta.account {
         bail!("session {id} is on {} already", target.name);
     }
+    if old.meta.is_codex() || target.provider == crate::config::Provider::Codex { bail!("moving conversations requires two Claude accounts"); }
     if target.hidden {
         bail!("the account {} is hidden in clb; show it first (`clb accounts show {}`, or its switch under All accounts on the page or in the bot)", target.name, target.name);
     }

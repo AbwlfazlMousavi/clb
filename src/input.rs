@@ -237,7 +237,7 @@ fn send(ctx: &Ctx, id: &str, parts: &[Part], origin: &str, force: bool, now: boo
             .into());
         }
     }
-    tmux.send_keys(&name, if now { &["C-x", "C-s"] } else { &["Enter"] })?;
+    tmux.send_keys(&name, if now && !view.meta.is_codex() { &["C-x", "C-s"] } else { &["Enter"] })?;
     journal::append(&dir, "clb", "Send", sent_event(ctx, &text, origin, now, by_clb))?;
 
     let queued = !now && view.status == Status::Busy;

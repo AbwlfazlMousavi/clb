@@ -16,6 +16,7 @@ const ABOUT: &str = "# Commands for Claude accounts, written by `clb accounts ad
 /// A shell command (a function or an alias) that runs Claude with its own config folder.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClaudeCommand {
+    pub provider: crate::config::Provider,
     pub name: String,
     /// The folder it sets CLAUDE_CONFIG_DIR to, with `$HOME` and `~` written out.
     pub config_dir: String,
@@ -61,10 +62,12 @@ pub fn commands(home: &Path) -> Vec<ClaudeCommand> {
     let mut found: Vec<ClaudeCommand> = Vec::new();
     for file in startup_files(home) {
         let Ok(text) = std::fs::read_to_string(&file) else { continue };
-        for (name, config_dir) in parse(&text, home) {
+        for provider in [crate::config::Provider::Claude, crate::config::Provider::Codex] {
+          for (name, config_dir) in parse_for(&text, home, provider) {
             // A later definition of the same name is the one the shell uses.
             found.retain(|c| c.name != name);
-            found.push(ClaudeCommand { name, config_dir, file: file.clone() });
+            found.push(ClaudeCommand { provider, name, config_dir, file: file.clone() });
+          }
         }
     }
     found
@@ -124,11 +127,11 @@ fn alias_line(line: &str) -> Option<(String, String)> {
 
 /// The folder a piece of shell text sets CLAUDE_CONFIG_DIR to, when it can be read without
 /// running anything: a plain path, or one that starts with `$HOME`, `${HOME}` or `~`.
-fn config_dir_in(text: &str, home: &Path) -> Option<String> {
-    const VAR: &str = "CLAUDE_CONFIG_DIR=";
+fn config_dir_in(text: &str, home: &Path, var: &str) -> Option<String> {
+
     let mut from = 0;
-    while let Some(i) = text[from..].find(VAR).map(|i| from + i) {
-        from = i + VAR.len();
+    while let Some(i) = text[from..].find(var).map(|i| from + i) {
+        from = i + var.len();
         // Not the end of a longer name (`MY_CLAUDE_CONFIG_DIR=`).
         if text[..i].chars().last().map_or(false, |c| c.is_ascii_alphanumeric() || c == '_') {
             continue;
@@ -156,6 +159,11 @@ fn config_dir_in(text: &str, home: &Path) -> Option<String> {
 
 /// The commands a startup file's text defines that set CLAUDE_CONFIG_DIR: (name, folder).
 pub fn parse(text: &str, home: &Path) -> Vec<(String, String)> {
+    parse_for(text, home, crate::config::Provider::Claude)
+}
+
+fn parse_for(text: &str, home: &Path, provider: crate::config::Provider) -> Vec<(String, String)> {
+    let var = if provider == crate::config::Provider::Codex { "CODEX_HOME=" } else { "CLAUDE_CONFIG_DIR=" };
     let mut found: Vec<(String, String)> = Vec::new();
     let mut function: Option<String> = None;
     let mut depth: i32 = 0;
@@ -169,11 +177,11 @@ pub fn parse(text: &str, home: &Path) -> Vec<(String, String)> {
             depth = 0;
         }
         if let Some((name, value)) = alias_line(line) {
-            if let Some(dir) = config_dir_in(&value, home) {
+            if let Some(dir) = config_dir_in(&value, home, var) {
                 found.push((name, dir));
             }
         } else if let Some(name) = &function {
-            if let Some(dir) = config_dir_in(line, home) {
+            if let Some(dir) = config_dir_in(line, home, var) {
                 if !found.iter().any(|(n, _)| n == name) {
                     found.push((name.clone(), dir));
                 }
@@ -234,7 +242,7 @@ pub fn with_command(text: &str, line: &str) -> String {
 
 /// Add a command to a startup file. The file as it was is kept at `backup` first. A file that is a
 /// link (to a dotfiles folder) is changed where it really is; its permissions stay the same.
-pub fn add_command(file: &Path, name: &str, config_dir: &str, home: &Path, backup: &Path) -> Result<()> {
+pub fn add_command(file: &Path, name: &str, config_dir: &str, home: &Path, backup: &Path, provider: crate::config::Provider) -> Result<()> {
     let real = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     let before = match std::fs::read_to_string(&real) {
         Ok(text) => Some(text),
@@ -245,7 +253,9 @@ pub fn add_command(file: &Path, name: &str, config_dir: &str, home: &Path, backu
     if defines(&text, name) {
         bail!("{} already defines `{name}`", file.display());
     }
-    let line = command_line(name, config_dir, home);
+    let line = if provider == crate::config::Provider::Codex {
+        format!("{name}() {{ CODEX_HOME={} codex \"$@\"; }}", shell_path(config_dir, home))
+    } else { command_line(name, config_dir, home) };
     let after = with_command(&text, &line);
     if let Some(before) = &before {
         crate::config::write_private(backup, before).with_context(|| format!("cannot keep a copy of {}", real.display()))?;
@@ -333,15 +343,15 @@ ls() { command ls -G "$@"; }
         std::os::unix::fs::symlink(&real, home.join(".zshrc")).unwrap();
         let backup = home.join("backup");
         let folder = home.join(".claude-account-7").display().to_string();
-        add_command(&home.join(".zshrc"), "claude7", &folder, home, &backup).unwrap();
+        add_command(&home.join(".zshrc"), "claude7", &folder, home, &backup, crate::config::Provider::Claude).unwrap();
         assert!(std::fs::symlink_metadata(home.join(".zshrc")).unwrap().file_type().is_symlink(), "the link stays a link");
         let text = std::fs::read_to_string(&real).unwrap();
         assert!(text.starts_with("export A=1\n\n# >>> clb accounts >>>"), "{text}");
         assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o640);
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "export A=1\n");
-        assert!(add_command(&home.join(".zshrc"), "claude7", &folder, home, &backup).is_err(), "never twice");
+        assert!(add_command(&home.join(".zshrc"), "claude7", &folder, home, &backup, crate::config::Provider::Claude).is_err(), "never twice");
         // A file that is not there yet is made.
-        add_command(&home.join(".new-rc"), "c", &folder, home, &home.join("b2")).unwrap();
+        add_command(&home.join(".new-rc"), "c", &folder, home, &home.join("b2"), crate::config::Provider::Claude).unwrap();
         assert!(std::fs::read_to_string(home.join(".new-rc")).unwrap().contains("c() {"));
     }
 }

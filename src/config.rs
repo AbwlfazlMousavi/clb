@@ -5,8 +5,24 @@ use serde::{Deserialize, Serialize};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default, Copy, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Claude,
+    Codex,
+}
+
+impl Provider {
+    pub fn bin(&self) -> &'static str {
+        match self { Self::Claude => "claude", Self::Codex => "codex" }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Account {
+    #[serde(default)]
+    pub provider: Provider,
     /// The name used everywhere in clb (`clb new --account <name>`).
     pub name: String,
     /// The Claude config folder. Empty = the default account, started with CLAUDE_CONFIG_DIR unset.
@@ -33,6 +49,7 @@ fn account_block(a: &Account) -> String {
         toml_str(&a.config_dir),
         toml_str(&a.usage_key)
     );
+    if a.provider == Provider::Codex { block.push_str("provider = \"codex\"\n"); }
     if a.hidden {
         block.push_str("hidden = true\n");
     }
@@ -59,6 +76,8 @@ pub struct Telegram {
 pub struct Config {
     #[serde(default = "default_claude")]
     pub claude_bin: String,
+    #[serde(default = "default_codex")]
+    pub codex_bin: String,
     #[serde(default = "default_tmux")]
     pub tmux_bin: String,
     #[serde(default = "default_usage")]
@@ -96,6 +115,13 @@ fn default_true() -> bool {
     true
 }
 
+fn default_codex() -> String {
+    let home = crate::util::home_dir();
+    let local = home.join(".local/bin/codex");
+    std::iter::once(local).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|p| p.is_absolute()).map(|p| p.join("codex")))
+        .find(|p| p.is_file()).unwrap_or_else(|| "/opt/homebrew/bin/codex".into()).display().to_string()
+}
 fn default_claude() -> String {
     crate::util::home_dir().join(".local/bin/claude").display().to_string()
 }
@@ -175,6 +201,9 @@ impl Config {
         let cfg: Config = toml::from_str(&text).with_context(|| format!("{} is not valid", path.display()))?;
         let mut seen = std::collections::HashSet::new();
         for a in &cfg.accounts {
+            if a.provider == Provider::Codex && (!Path::new(&a.config_dir).is_absolute() || a.headless) {
+                bail!("Codex account {} requires an absolute config_dir and interactive mode", a.name);
+            }
             if a.name.is_empty() || !a.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
                 bail!("account name {:?} in {} must be letters, digits, - or _", a.name, path.display());
             }
@@ -473,7 +502,7 @@ mod tests {
         assert!(Config::is_private(&paths));
         assert!(Config::set_hidden(&paths, "nobody", true).is_err());
         // A hidden account written by add_accounts keeps its line.
-        let extra = Account { name: "claude7".into(), config_dir: "/x/.claude-account-7".into(), usage_key: "claude-account-7".into(), hidden: true, headless: false };
+        let extra = Account { name: "claude7".into(), config_dir: "/x/.claude-account-7".into(), usage_key: "claude-account-7".into(), hidden: true, ..Default::default() };
         Config::add_accounts(&paths, &[extra]).unwrap();
         assert!(Config::load(&paths).unwrap().accounts[2].hidden);
     }

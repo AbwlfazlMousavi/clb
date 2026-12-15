@@ -79,6 +79,7 @@ fn status_color(status: &Status) -> Color {
         Status::Busy | Status::Background(_) => Color::Cyan,
         Status::Waiting(_) | Status::NeedsAttention => Color::Yellow,
         Status::Error(_) => Color::Red,
+        Status::Running => Color::Cyan,
         Status::Idle => Color::Green,
         Status::Starting | Status::Exited => Color::DarkGray,
     }

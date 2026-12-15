@@ -27,6 +27,10 @@ pub struct SessionMeta {
 }
 
 impl SessionMeta {
+    pub fn is_codex(&self) -> bool {
+        self.argv.iter().take_while(|a| !a.starts_with("CLB_SESSION=")).any(|a| a.starts_with("CODEX_HOME="))
+    }
+
     pub fn tmux_name(&self) -> String {
         format!("clb-{}", self.id)
     }
@@ -44,6 +48,8 @@ pub enum Status {
     /// Still not started after a few seconds: most likely the folder-trust question.
     NeedsAttention,
     Idle,
+    /// A live terminal without turn events.
+    Running,
     Busy,
     /// The turn is over, but work it started keeps running in the background: shell commands,
     /// agents. The text says what (`shell response`, `2 background tasks`). Claude goes on by
@@ -61,6 +67,7 @@ impl Status {
         match self {
             Status::Starting => "starting".into(),
             Status::NeedsAttention => "needs attention".into(),
+            Status::Running => "running".into(),
             Status::Idle => "idle".into(),
             Status::Busy => "busy".into(),
             Status::Background(what) => format!("waiting for {what}"),
@@ -439,9 +446,10 @@ pub fn view(meta: &SessionMeta, fold: &Fold, pane: Option<&PaneInfo>, now: u64) 
     let status = match pane {
         None => Status::Exited,
         Some(p) if p.dead => match p.dead_status {
-            Some(code) => Status::Error(format!("claude exited with status {code}")),
+            Some(code) => Status::Error(format!("{} exited with status {code}", if meta.is_codex() { "codex" } else { "claude" })),
             None => Status::Error("claude exited".to_string()),
         },
+        Some(_) if meta.is_codex() => Status::Running,
         Some(_) => match &fold.status {
             Status::Starting if now > meta.created_at + START_GRACE_SECS => Status::NeedsAttention,
             // The hooks' last word was "the turn is over". Claude's status line knows more.

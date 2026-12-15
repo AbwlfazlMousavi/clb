@@ -783,7 +783,12 @@ fn api(app: &App, name: &str, body: &Value) -> Answer {
         // `clb accounts add`
         "account-add" => {
             let write_command = body.get("command").and_then(Value::as_bool).unwrap_or(true);
-            let made = accounts::create(ctx, Some(&text("name")), Some(&text("dir")), write_command).map_err(|e| fail(400, e))?;
+            let provider = match text("provider").as_str() {
+                "" | "claude" => crate::config::Provider::Claude,
+                "codex" => crate::config::Provider::Codex,
+                _ => return Err(fail(400, "unknown account provider")),
+            };
+            let made = accounts::create(ctx, Some(&text("name")), Some(&text("dir")), write_command, provider).map_err(|e| fail(400, e))?;
             app.reload();
             let (command, rc) = match &made.command {
                 Some((command, rc)) => (json!(command), json!(rc.as_ref().map(|p| short_path(p)))),
@@ -956,6 +961,7 @@ fn kind(status: &Status) -> &'static str {
     match status {
         Status::Starting => "starting",
         Status::NeedsAttention => "attention",
+        Status::Running => "running",
         Status::Idle => "idle",
         Status::Busy => "busy",
         Status::Background(_) => "shell",
@@ -1019,6 +1025,7 @@ fn state(app: &App) -> Value {
             let (u, from) = crate::limits::with_screen(usage::read(Path::new(&ctx.cfg.usage_dir), &a.usage_key, now), read, now);
             json!({
                 "name": a.name,
+                "provider": a.provider,
                 "hidden": a.hidden,
                 "five_hour": window(&u.five_hour, from.five_hour),
                 "seven_day": window(&u.seven_day, from.seven_day),
@@ -1112,7 +1119,7 @@ fn all_accounts(ctx: &Ctx) -> Value {
         .zip(&logins)
         .map(|(f, login)| {
             json!({
-                "name": f.name,
+                "name": f.name, "provider": f.provider,
                 "command": f.command,
                 "folder": f.folder(),
                 "shown": f.shown(),
@@ -1129,6 +1136,7 @@ fn all_accounts(ctx: &Ctx) -> Value {
     let next = accounts::next_name(&ctx.cfg);
     json!({
         "accounts": list,
+        "next_codex": accounts::next_for(&ctx.cfg, crate::config::Provider::Codex),
         // Where a new account's shell command is written (None: a shell clb does not write for).
         "rc": shell::rc_file(&home).map(|p| short_path(&p)),
         "next": {"name": next, "folder": short_path(&accounts::default_folder(&home, &next))},

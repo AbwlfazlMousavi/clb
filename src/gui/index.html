@@ -27,7 +27,7 @@
 <section class="accounts-wrap" aria-labelledby="accounts-title">
   <div class="section-head">
     <h2 id="accounts-title">Accounts</h2>
-    <button id="btn-accounts" type="button" class="small" title="Every Claude account on this Mac: show or hide each one here, log in, or add a new one">All accounts</button>
+    <button id="btn-accounts" type="button" class="small" title="Every Claude or Codex account on this Mac: show or hide each one here, log in, or add a new one">All accounts</button>
   </div>
   <div id="accounts" class="accounts"></div>
 </section>
@@ -339,12 +339,14 @@
   </div>
   <div class="help-body">
     <p class="hint">Each account has its own config folder and its own login. The switch says whether clb shows it. A hidden account has no card and is not offered for new sessions, here, in the bot and in the terminal; its running sessions go on. Its folder and login are not touched.</p>
-    <ul id="acc-list" class="acc-list" aria-label="Every Claude account on this Mac"></ul>
+    <ul id="acc-list" class="acc-list" aria-label="Every Claude or Codex account on this Mac"></ul>
     <p id="acc-loading" class="hint">Looking…</p>
 
     <h3>Add an account</h3>
-    <p>A new account gets a config folder of its own and a shell command of its own, such as <code>claude7</code>, to run it in a terminal too. Then press <b>Log in</b> on its row: Claude's own login opens in a Terminal window and in your browser.</p>
+    <p>A new account gets a config folder of its own and a shell command of its own, such as <code>claude7</code>, to run it in a terminal too. Then press <b>Log in</b> on its row: The provider's login opens in a Terminal window and in your browser.</p>
     <form id="form-acc-add" class="acc-add">
+      <label for="acc-provider">Provider</label>
+      <select id="acc-provider"><option value="claude">Claude</option><option value="codex">Codex</option></select>
       <label for="acc-name">Name <span class="optional">(also its command)</span></label>
       <input id="acc-name" type="text" autocomplete="off" spellcheck="false" maxlength="40" dir="ltr">
       <label for="acc-dir">Config folder <span class="optional">(optional)</span></label>
@@ -503,7 +505,7 @@
       <dt>Open in Terminal</dt><dd>Opens the session's real screen in a Terminal window, as <code>clb attach</code> does. Everything works there, including keys this page does not have. F12 in that window leaves the session running.</dd>
       <dt>Close all</dt><dd>Closes every running session, after asking.</dd>
       <dt>Check</dt><dd>Checks that tmux, claude, the accounts and the config are in place, and whether each account is still logged in. It can also add accounts you logged in to later, and stop this page.</dd>
-      <dt>All accounts</dt><dd>Every Claude account on this Mac, with a switch to show or hide each one in clb, Log in for one that is not logged in, and a form to add a new account with its own folder and shell command.</dd>
+      <dt>All accounts</dt><dd>Every Claude or Codex account on this Mac, with a switch to show or hide each one in clb, Log in for one that is not logged in, and a form to add a new account with its own folder and shell command.</dd>
       <dt>Telegram</dt><dd>Sets up and runs the Telegram bot: its token, pairing your chat, starting, stopping and locking it.</dd>
       <dt>Stop turn</dt><dd>Stops what Claude is doing now (the Esc key). The session stays open.</dd>
       <dt>Close</dt><dd>Ends the Claude process on this Mac, after asking. The last result is kept for a week.</dd>

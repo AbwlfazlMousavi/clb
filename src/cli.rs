@@ -75,11 +75,12 @@ const ACCOUNTS_HELP: &str = "\
 Examples:
   clb accounts                         the accounts shown in clb, with their usage
   clb accounts --check                 … and whether each one is still logged in
-  clb accounts --all                   every Claude account on this Mac: shown or hidden, its
+  clb accounts --all                   every Claude or Codex account on this Mac with its
                                        shell command, folder and login (email and plan)
   clb accounts add                     a new account under the next free name (claude7): its own
                                        folder ~/.claude-account-7, the command `claude7` in your
                                        ~/.zshrc, and a place in clb
+  clb accounts add --provider codex    a separate Codex home and command (codex2, codex3, …)
   clb accounts add work                … named `work`, in ~/.claude-account-work
   clb accounts add work --dir ~/x      … in a folder of your choice
   clb accounts login claude7           log in to it (Claude's own login, in this terminal)
@@ -366,7 +367,7 @@ it becomes the only chat the bot listens to. Run it again to pair a different ch
 #[command(
     name = "clb",
     version,
-    about = "Run and control Claude Code CLI sessions on this Mac: from the terminal, a full-screen list, a page in your browser, and a private Telegram bot",
+    about = "Run and control Claude Code and Codex CLI sessions on this Mac: from the terminal, a full-screen list, a page in your browser, and a private Telegram bot",
     after_help = TOP_HELP
 )]
 struct Cli {
@@ -395,11 +396,11 @@ enum Cmd {
         /// Look for logged-in accounts that are not in the config yet, and add them
         #[arg(long)]
         rescan: bool,
-        /// Every Claude account on this Mac, shown in clb or not, with its command, folder and login
+        /// Every Claude or Codex account on this Mac, shown in clb or not, with its command, folder and login
         #[arg(long)]
         all: bool,
     },
-    /// Start a Claude session in a folder, under an account
+    /// Start a Claude or Codex session in a folder, under an account
     #[command(after_help = NEW_HELP)]
     New {
         /// The account to run under (a name from `clb accounts`)
@@ -662,6 +663,9 @@ enum AccountCmd {
     Add {
         /// Its name, which is also its shell command (default: the next free claudeN)
         name: Option<String>,
+        /// CLI to use for login and sessions
+        #[arg(long, alias = "type", value_enum, default_value = "claude")]
+        provider: crate::config::Provider,
         /// Its config folder (default: ~/.claude-account-N for claudeN, ~/.claude-account-<name> otherwise)
         #[arg(long, value_name = "FOLDER")]
         dir: Option<String>,
@@ -669,7 +673,7 @@ enum AccountCmd {
         #[arg(long)]
         no_command: bool,
     },
-    /// Log in to an account: Claude's own `claude auth login`, in this terminal
+    /// Log in to an account: the provider's login command, in this terminal
     Login {
         /// The account (a name from `clb accounts --all`)
         name: String,
@@ -810,7 +814,7 @@ fn run(cli: Cli) -> Result<i32> {
                 } else {
                     ""
                 };
-                let kind = if a.headless { "  headless" } else { "" };
+                let kind = if a.provider == crate::config::Provider::Codex { "  Codex" } else if a.headless { "  headless" } else { "" };
                 // An account that pays per use: what it spent (and has left), not limits.
                 let numbers = if a.headless && u.five_hour.is_none() && u.seven_day.is_none() { crate::credit::spent(&ctx, &a.name).line() } else { u.line(now) };
                 println!("{:<10} {}{}{}", a.name, numbers, login, kind);
@@ -1243,7 +1247,7 @@ fn init(force: bool) -> Result<i32> {
     }
     let defaults: Config = toml::from_str("").context("default config")?;
     let mut kept = Vec::new();
-    println!("Claude accounts on this Mac:");
+    println!("Claude and Codex accounts on this Mac:");
     for account in accounts::discover(&home_dir()) {
         let folder = if account.config_dir.is_empty() { "~/.claude".to_string() } else { short_path(Path::new(&account.config_dir)) };
         match accounts::logged_in(&defaults, &account) {
@@ -1277,6 +1281,7 @@ fn print_all_accounts(ctx: &Ctx) {
         .map(|(f, login)| {
             let n = running.iter().filter(|v| v.alive && f.in_config && v.meta.account == f.name).count();
             let mut login = login.line();
+            if f.provider == crate::config::Provider::Codex { login.insert_str(0, "Codex · "); }
             if !f.exists {
                 login = "no folder yet: never used".to_string();
             }
@@ -1341,8 +1346,8 @@ fn ws_command(ctx: &Ctx, action: WsCmd) -> Result<i32> {
 
 fn accounts_command(ctx: &Ctx, action: AccountCmd) -> Result<i32> {
     match action {
-        AccountCmd::Add { name, dir, no_command } => {
-            let made = accounts::create(ctx, name.as_deref(), dir.as_deref(), !no_command)?;
+        AccountCmd::Add { name, dir, no_command, provider } => {
+            let made = accounts::create(ctx, name.as_deref(), dir.as_deref(), !no_command, provider)?;
             let a = &made.account;
             let folder = short_path(Path::new(&a.config_dir));
             println!("added {}: its own config folder {folder}{}", a.name, if made.folder_existed { " (it was there already)" } else { "" });
@@ -1365,9 +1370,9 @@ fn accounts_command(ctx: &Ctx, action: AccountCmd) -> Result<i32> {
         }
         AccountCmd::Login { name } => {
             let found = accounts::find(&ctx.cfg, &name)?;
-            println!("logging in to {} ({}) with Claude's own login; your browser opens…\n", found.name, found.folder());
+            println!("logging in to {} ({}) with the CLI's own login; your browser opens…\n", found.name, found.folder());
             let code = accounts::login_here(&ctx.cfg, &found)?;
-            let login = accounts::login_of(&ctx.cfg, &found.config_dir);
+            let login = accounts::login_of(&ctx.cfg, &found);
             println!("\n{}: {}", found.name, login.line());
             if login.logged_in == Some(true) && !found.shown() {
                 println!("it is not shown in clb yet: `clb accounts show {}`", found.name);
@@ -1393,6 +1398,7 @@ fn accounts_command(ctx: &Ctx, action: AccountCmd) -> Result<i32> {
                 Some("off" | "no" | "false") => false,
                 Some(other) => bail!("{other:?}: say on or off"),
             };
+            if wanted && account.provider == crate::config::Provider::Codex { bail!("Codex sessions are interactive only"); }
             crate::config::Config::set_headless(&ctx.paths, &account.name, wanted)?;
             if wanted {
                 println!("{} starts every new session headless (claude -p) now, also from the page and the bot", account.name);

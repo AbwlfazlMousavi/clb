@@ -108,6 +108,7 @@ fn store(ctx: &Ctx, account: &str, read_at: u64, bars: &[Bar]) -> Result<()> {
 /// dialog is never disturbed.
 pub fn read(ctx: &Ctx, id: &str, origin: &str) -> Result<Vec<Bar>> {
     let view = registry::get(ctx, id)?;
+    if view.meta.is_codex() { bail!("use /status in Codex to check usage"); }
     if view.meta.headless {
         bail!("session {id} runs headless: it has no /usage screen to read (Claude's limits are those of its plan or API credit)");
     }

@@ -250,10 +250,12 @@
         card.classList.add('signed-out');
         const login = make('button', 'small', 'Log in');
         login.type = 'button';
-        login.title = 'Claude\'s own login for this account, in a Terminal window and your browser';
+        login.title = 'Login for this account, in a Terminal window and your browser';
         login.addEventListener('click', () => loginAccount(account.name, login));
         card.append(head, make('span', 'badge', 'not logged in'), login);
         card.title = 'Log in, then press Check (or hide it under All accounts)';
+      } else if (account.provider === 'codex') {
+        card.append(head, make('span', 'hint', 'Codex · use /status for usage'));
       } else {
         const rings = make('div', 'rings');
         if (account.api && !account.five_hour && !account.seven_day) {
@@ -2358,8 +2360,9 @@
 
   // The folder a new account gets: claude7 → ~/.claude-account-7, work → ~/.claude-account-work.
   function folderFor(name) {
-    const rest = name.startsWith('claude') ? name.slice(6).replace(/^[-_]+/, '') : name;
-    return '~/.claude-account-' + (rest || name);
+    const provider = $('acc-provider').value;
+    const rest = name.startsWith(provider) ? name.slice(provider.length).replace(/^[-_]+/, '') : name;
+    return '~/.' + provider + '-account-' + (rest || name);
   }
 
   async function loadAllAccounts() {
@@ -2407,7 +2410,7 @@
       toggle.append(box);
 
       const who = make('div', 'acc-who');
-      const name = make('span', 'acc-name', a.name);
+      const name = make('span', 'acc-name', a.provider === 'codex' ? a.name + ' · Codex' : a.name);
       if (a.in_config) name.prepend(make('i', 'dot ' + accountColour(a.name)));
       who.append(name, make('span', 'acc-folder', a.folder));
 
@@ -2435,22 +2438,22 @@
       if (a.logged_in !== true) {
         const button = make('button', 'small', 'Log in');
         button.type = 'button';
-        button.title = 'Claude\'s own login for this account, in a Terminal window and your browser';
+        button.title = 'Login for this account, in a Terminal window and your browser';
         button.addEventListener('click', () => loginAccount(a.name, button));
         end.append(button);
       }
       row.append(toggle, who, command, login, end);
       list.append(row);
     }
-    if (!allAccounts.accounts.length) list.append(make('li', 'hint', 'No Claude account was found on this Mac.'));
+    if (!allAccounts.accounts.length) list.append(make('li', 'hint', 'No account was found on this Mac.'));
     renderAddForm();
   }
 
   // The add form: the next free name as the suggestion, and where its folder and command go.
   function renderAddForm() {
     if (!allAccounts) return;
-    const name = $('acc-name').value.trim() || allAccounts.next.name;
-    $('acc-name').placeholder = allAccounts.next.name;
+    $('acc-name').placeholder = $('acc-provider').value === 'codex' ? allAccounts.next_codex : allAccounts.next.name;
+    const name = $('acc-name').value.trim() || $('acc-name').placeholder;
     $('acc-dir').placeholder = folderFor(name);
     $('acc-command').disabled = !allAccounts.rc;
     if (!allAccounts.rc) $('acc-command').checked = false;
@@ -2488,7 +2491,8 @@
     $('acc-add').disabled = true;
     try {
       const made = await api('account-add', {
-        name: $('acc-name').value.trim() || allAccounts.next.name,
+        name: $('acc-name').value.trim() || $('acc-name').placeholder,
+        provider: $('acc-provider').value,
         dir: $('acc-dir').value,
         command: $('acc-command').checked,
       });
@@ -2519,7 +2523,7 @@
     if (button) button.disabled = true;
     try {
       await api('account-login', { name });
-      toast('Claude\'s login for ' + name + ' is open in a Terminal window. Finish it in your browser, then press Check again.');
+      toast('Login for ' + name + ' is open in a Terminal window. Finish it in your browser, then press Check again.');
     } catch (error) {
       failed(error);
     } finally {
@@ -2663,6 +2667,7 @@
     $('acc-close').addEventListener('click', () => $('dlg-accounts').close());
     $('acc-refresh').addEventListener('click', loadAllAccounts);
     $('form-acc-add').addEventListener('submit', addAccount);
+    $('acc-provider').addEventListener('change', renderAddForm);
     $('acc-name').addEventListener('input', renderAddForm);
     $('setup-stop').addEventListener('click', stopPage);
 

@@ -148,7 +148,7 @@ fn every_account_on_the_mac_is_listed_added_shown_and_hidden() {
     assert!(mac.path("elsewhere/work-claude").is_dir());
     let logins = std::fs::read_to_string(mac.path("logins.txt")).unwrap();
     assert_eq!(logins, format!("{}\n{}\n", mac.path(".claude-account-2").display(), mac.path("elsewhere/work-claude").display()));
-    assert!(mac.fails(&["accounts", "login", "nobody"]).contains("no Claude account named \"nobody\""));
+    assert!(mac.fails(&["accounts", "login", "nobody"]).contains("no Claude or Codex account named \"nobody\""));
 }
 
 #[test]
@@ -212,4 +212,41 @@ fn an_account_taken_in_gets_its_usage_through_the_feed() {
     // Once is enough.
     let out = mac.ok(&["accounts", "show", "claude2"]);
     assert!(!out.contains("usage feed"), "{out}");
+}
+
+#[test]
+fn codex_accounts_use_their_own_home_login_and_terminal() {
+    let mac = Mac::new();
+    let bin = mac.path("fake-codex");
+    std::fs::write(&bin, r#"#!/bin/sh
+set -eu
+case "$*" in
+  login) touch "$CODEX_HOME/ok" ;;
+  "login status") test -f "$CODEX_HOME/ok" ;;
+  "--no-alt-screen resume --last") echo ready > "$CODEX_HOME/started"; exec sleep 30 ;;
+  *) exit 2 ;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(mac.env.home.path().join("config.toml"), format!("codex_bin = {:?}\n{}", bin, mac.config())).unwrap();
+    std::fs::create_dir(mac.path(".codex")).unwrap();
+    mac.ok(&["accounts", "show", "codex"]);
+    mac.ok(&["accounts", "add", "--provider", "codex"]);
+    assert!(mac.config().contains("provider = \"codex\""));
+    assert!(std::fs::read_to_string(mac.path(".zshrc")).unwrap().contains("CODEX_HOME=\"$HOME/.codex-account-2\" codex"));
+    mac.ok(&["accounts", "login", "codex2"]);
+    let list = mac.ok(&["accounts", "--all"]);
+    assert!(row(&list, "codex").contains("not logged in"));
+    assert!(row(&list, "codex2").ends_with("logged in"));
+    mac.ok(&["accounts", "hide", "codex2"]);
+    mac.fails(&["new", "-a", "codex2", "-p", &mac.env.work_dir()]);
+    mac.ok(&["accounts", "show", "codex2"]);
+    mac.fails(&["accounts", "headless", "codex2", "on"]);
+    let id = mac.env.start_with(&["new", "-a", "codex2", "-p", &mac.env.work_dir(), "--continue"], &[]);
+    mac.env.wait_state(&id, "running");
+    for _ in 0..50 {
+        if mac.path(".codex-account-2/started").exists() { return; }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("Codex did not start in its own home");
 }

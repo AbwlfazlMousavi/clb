@@ -47,6 +47,7 @@ pub fn parse(text: &str) -> Option<Vec<AgentInfo>> {
 
 /// The live sessions of one account, or `None` when the CLI could not say.
 pub fn probe(cfg: &Config, account: &Account) -> Option<Vec<AgentInfo>> {
+    if account.provider == crate::config::Provider::Codex { return None; }
     let mut child = claude_command(cfg, account)
         .args(["agents", "--json"])
         .stdout(Stdio::piped())

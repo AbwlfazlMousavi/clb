@@ -223,9 +223,18 @@ pub fn launch(ctx: &Ctx, req: NewSession) -> Result<SessionMeta> {
     if account.hidden {
         bail!("the account {} is hidden in clb; show it first (`clb accounts show {}`, or its switch under All accounts on the page or in the bot)", account.name, account.name);
     }
-    let (asked_print, claude_args) = print_flags(req.claude_args);
+    let codex = account.provider == crate::config::Provider::Codex;
+    let (asked_print, claude_args) = if codex { (false, req.claude_args.to_vec()) } else { print_flags(req.claude_args) };
     let headless = req.headless || account.headless || asked_print;
-    check_flags(&claude_args, !req.allow_risky)?;
+    if codex {
+        if headless { bail!("Codex sessions are interactive only"); }
+        if req.origin != "local" && claude_args.iter().any(|a| !matches!(a.as_str(), "--continue" | "--resume")) {
+            bail!("pass custom Codex arguments from the local terminal");
+        }
+        if !Path::new(&ctx.cfg.codex_bin).is_file() { bail!("codex was not found at {} (set codex_bin in the config)", ctx.cfg.codex_bin); }
+    } else {
+        check_flags(&claude_args, !req.allow_risky)?;
+    }
     let prompt = req.prompt.map(str::trim).filter(|p| !p.is_empty());
     if headless && claude_args.iter().enumerate().any(|(i, a)| matches!(a.as_str(), "--resume" | "-r") && claude_args.get(i + 1).map_or(true, |v| v.starts_with('-'))) {
         bail!("a headless session has no list of earlier conversations to pick from: give the conversation's id (--resume <id>) or use --continue");
@@ -234,7 +243,7 @@ pub fn launch(ctx: &Ctx, req: NewSession) -> Result<SessionMeta> {
         bail!("a first prompt is only for a headless session (--headless); send it to this one once it runs: clb send <id> …");
     }
     let (cwd, saved_name) = resolve_dir(ctx, req.path)?;
-    if !Path::new(&ctx.cfg.claude_bin).exists() {
+    if !codex && !Path::new(&ctx.cfg.claude_bin).exists() {
         bail!("claude was not found at {} (set claude_bin in the config)", ctx.cfg.claude_bin);
     }
     let alive = registry::list(ctx, false).iter().filter(|s| s.alive).count();
@@ -249,8 +258,10 @@ pub fn launch(ctx: &Ctx, req: NewSession) -> Result<SessionMeta> {
 
     let exe = crate::util::own_path().context("cannot find clb's own path")?;
     let settings_path = dir.join("settings.json");
-    let settings = session_settings(&exe.display().to_string(), &dir, &ctx.paths.home);
-    write_private(&settings_path, &serde_json::to_string_pretty(&settings)?)?;
+    if !codex {
+        let settings = session_settings(&exe.display().to_string(), &dir, &ctx.paths.home);
+        write_private(&settings_path, &serde_json::to_string_pretty(&settings)?)?;
+    }
 
     // The name shown in lists: the one given, else the saved folder's name, else the folder's own.
     let display_name = match (req.name, saved_name) {
@@ -260,7 +271,23 @@ pub fn launch(ctx: &Ctx, req: NewSession) -> Result<SessionMeta> {
     };
     let exe_text = exe.display().to_string();
     let runner = headless.then_some((exe_text.as_str(), dir.as_path()));
-    let argv = session_argv(ctx, &account.config_dir, &id, &settings_path, req.name.filter(|n| !n.trim().is_empty()), &claude_args, runner);
+    let argv = if codex {
+        let mut args = vec!["/usr/bin/env".to_string()];
+        for var in SCRUB.iter().chain(crate::accounts::codex_scrub()) {
+            args.extend(["-u".into(), (*var).into()]);
+        }
+        args.extend([format!("CODEX_HOME={}", account.config_dir), format!("CLB_SESSION={id}"), ctx.cfg.codex_bin.clone(), "--no-alt-screen".into()]);
+        for a in claude_args {
+            match a.as_str() {
+                "--continue" => args.extend(["resume".into(), "--last".into()]),
+                "--resume" => args.push("resume".into()),
+                _ => args.push(a),
+            }
+        }
+        args
+    } else {
+        session_argv(ctx, &account.config_dir, &id, &settings_path, req.name.filter(|n| !n.trim().is_empty()), &claude_args, runner)
+    };
     let meta = SessionMeta {
         id: id.clone(),
         account: account.name.clone(),
@@ -341,6 +368,9 @@ pub fn resume(ctx: &Ctx, id: &str, origin: &str, allow_risky: bool) -> Result<Se
 /// to, see `transfer`): in the same folder, with the same name and flags, in its place in the
 /// list. The ended session's record is replaced by the new one.
 pub fn reopen(ctx: &Ctx, old: &SessionView, account: &str, origin: &str, allow_risky: bool) -> Result<SessionMeta> {
+    if old.meta.is_codex() || ctx.account(account)?.provider == crate::config::Provider::Codex {
+        bail!("use clb new -a {account} -p <folder> --pick to pick a Codex conversation");
+    }
     let id = &old.meta.id;
     let Some(conversation) = old.resume_id() else {
         bail!("session {id} never got as far as a Claude conversation, so there is nothing to resume");

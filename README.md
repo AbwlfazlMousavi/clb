@@ -1,11 +1,36 @@
 # clb
 
-Run and control Claude Code CLI sessions on this Mac: from the terminal, from a full-screen list,
+Run and control Claude Code and Codex CLI sessions on this Mac: from the terminal, from a full-screen list,
 from a page in your browser, and from a private Telegram bot.
 
-A session is the real, unmodified `claude` program running inside its own tmux session. clb starts
+A session is the real `claude` or `codex` program running inside its own tmux session. clb starts
 it in the folder and under the account you pick, shows what it is doing, types what you send,
 presses the keys you choose, and closes it when you say so.
+
+## Codex accounts
+
+Use **All accounts** in the browser to select Codex when adding an account, or choose
+**New Codex** in the Telegram bot. Login takes place on the Mac. From the terminal you can
+use an existing login or create a separate one.
+
+```sh
+clb accounts show codex          # use the existing ~/.codex account
+clb accounts add --provider codex # next free name, such as codex2
+clb accounts login codex2
+clb accounts --check
+clb new -a codex2 -p . --attach
+```
+
+Each Codex account has its own `CODEX_HOME`. CLB checks login using `codex login status`.
+Use `--dir` to choose a folder and `--no-command` to skip creating a shell function.
+Set `codex_bin` at the top of ~/.clb/config.toml if CLB cannot find the executable.
+Accounts without a provider keep using Claude.
+
+Use the same session list, screen, send, key, attach and close commands for both CLIs.
+Codex sessions show **running** while the terminal is live. Check the screen for prompts
+and progress. Use `--pick` or `--continue` with `clb new` to resume, and `/status` inside
+Codex for usage. Hook events, usage feeds, headless mode and conversation moves are
+Claude features.
 
 ## What clb does and does not do
 
@@ -32,7 +57,7 @@ terms; it only launches the logins that already exist on this Mac.
 
 ## Install
 
-macOS, with the [Claude Code CLI](https://code.claude.com) installed and logged in.
+Install Claude Code or Codex CLI on macOS and sign in to the CLI you use.
 
 ```sh
 brew tap AbwlfazlMousavi/clb

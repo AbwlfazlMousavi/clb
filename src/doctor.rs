@@ -61,12 +61,19 @@ pub fn report(ctx: &Ctx) -> Report {
         format!("tmux was not found at {} (install it: brew install tmux)", ctx.cfg.tmux_bin),
     );
 
-    let claude = version(&ctx.cfg.claude_bin, "--version");
-    check(
-        claude.is_some(),
-        format!("claude {} ({})", claude.clone().unwrap_or_default(), ctx.cfg.claude_bin),
-        format!("claude was not found at {} (set claude_bin in the config)", ctx.cfg.claude_bin),
-    );
+    if ctx.cfg.shown().any(|a| a.provider == crate::config::Provider::Codex) {
+        let codex = version(&ctx.cfg.codex_bin, "--version");
+        check(codex.is_some(), format!("{} ({})", codex.unwrap_or_default(), ctx.cfg.codex_bin),
+            format!("codex was not found at {} (set codex_bin in the config)", ctx.cfg.codex_bin));
+    }
+    if ctx.cfg.shown().any(|a| a.provider == crate::config::Provider::Claude) {
+        let claude = version(&ctx.cfg.claude_bin, "--version");
+        check(
+            claude.is_some(),
+            format!("claude {} ({})", claude.unwrap_or_default(), ctx.cfg.claude_bin),
+            format!("claude was not found at {} (set claude_bin in the config)", ctx.cfg.claude_bin),
+        );
+    }
 
     let hidden = ctx.cfg.accounts.iter().filter(|a| a.hidden).count();
     check(
@@ -91,7 +98,7 @@ pub fn report(ctx: &Ctx) -> Report {
             format!("account {} is not logged in (`clb accounts login {}`, or hide it: `clb accounts hide {}`)", account.name, account.name, account.name),
         );
         // The usage feed writes an account's numbers only while its status line runs through it.
-        if crate::feed::wired(&ctx.cfg, &account.config_dir) == Some(false) {
+        if account.provider == crate::config::Provider::Claude && crate::feed::wired(&ctx.cfg, &account.config_dir) == Some(false) {
             check(
                 false,
                 String::new(),
