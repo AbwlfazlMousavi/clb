@@ -83,6 +83,7 @@ Examples:
   clb accounts add --provider codex    a separate Codex home and command (codex2, codex3, …)
   clb accounts add work                … named `work`, in ~/.claude-account-work
   clb accounts add work --dir ~/x      … in a folder of your choice
+  clb accounts auto-approve codex2 on  skip Codex approval prompts for new sessions (off to undo)
   clb accounts login claude7           log in to it (Claude's own login, in this terminal)
   clb accounts hide claude5            leave it out of clb: no card, not offered for new sessions
   clb accounts show claude5            show it again (also one clb does not have yet, from --all)
@@ -688,6 +689,13 @@ enum AccountCmd {
         /// The account (a name from `clb accounts`)
         name: String,
     },
+    /// Skip command approval prompts for new Codex sessions, keeping the configured sandbox
+    AutoApprove {
+        name: String,
+        /// Omit to show the current setting
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+    },
     /// Start every session of an account headless (claude -p), or interactive again
     Headless {
         /// The account (a name from `clb accounts`)
@@ -814,7 +822,7 @@ fn run(cli: Cli) -> Result<i32> {
                 } else {
                     ""
                 };
-                let kind = if a.provider == crate::config::Provider::Codex { "  Codex" } else if a.headless { "  headless" } else { "" };
+                let kind = if a.provider == crate::config::Provider::Codex { if a.auto_approve { "  Codex (auto-approve)" } else { "  Codex" } } else if a.headless { "  headless" } else { "" };
                 // An account that pays per use: what it spent (and has left), not limits.
                 let numbers = if a.headless && u.five_hour.is_none() && u.seven_day.is_none() { crate::credit::spent(&ctx, &a.name).line() } else { u.line(now) };
                 println!("{:<10} {}{}{}", a.name, numbers, login, kind);
@@ -1386,6 +1394,16 @@ fn accounts_command(ctx: &Ctx, action: AccountCmd) -> Result<i32> {
                 println!("{note}");
             }
             Ok(if matches!(shown.feed, crate::feed::Wired::Failed(_)) { 1 } else { 0 })
+        }
+        AccountCmd::AutoApprove { name, state } => {
+            let account = ctx.account(&name)?;
+            if account.provider != crate::config::Provider::Codex { bail!("auto-approve is only available for Codex accounts"); }
+            let on = state.as_deref().map_or(account.auto_approve, |s| s == "on");
+            if state.is_some() {
+                crate::config::Config::set_auto_approve(&ctx.paths, account, on)?;
+            }
+            println!("{} auto-approve is {} for new CLB sessions, including browser and Telegram launches", account.name, if on { "on" } else { "off" });
+            Ok(0)
         }
         AccountCmd::Headless { name, state } => {
             let account = ctx.account(&name)?.clone();

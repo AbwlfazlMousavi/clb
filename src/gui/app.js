@@ -255,7 +255,7 @@
         card.append(head, make('span', 'badge', 'not logged in'), login);
         card.title = 'Log in, then press Check (or hide it under All accounts)';
       } else if (account.provider === 'codex') {
-        card.append(head, make('span', 'hint', 'Codex · use /status for usage'));
+        card.append(head, make('span', 'hint', account.auto_approve ? 'Codex · Auto-approve on' : 'Codex · use /status for usage'));
       } else {
         const rings = make('div', 'rings');
         if (account.api && !account.five_hour && !account.seven_day) {
@@ -2413,6 +2413,31 @@
       const name = make('span', 'acc-name', a.provider === 'codex' ? a.name + ' · Codex' : a.name);
       if (a.in_config) name.prepend(make('i', 'dot ' + accountColour(a.name)));
       who.append(name, make('span', 'acc-folder', a.folder));
+
+      if (a.provider === 'codex' && a.in_config) {
+        const label = make('label', 'hint');
+        const approve = make('input');
+        approve.type = 'checkbox';
+        approve.checked = a.auto_approve;
+        approve.setAttribute('aria-label', 'Auto-approve for ' + a.name);
+        approve.addEventListener('change', async () => {
+          const on = approve.checked;
+          approve.disabled = true;
+          try {
+            if (on && !(await confirmBox('Skip command approval prompts for new ' + a.name + ' sessions, including Telegram launches? Codex keeps its configured sandbox. Running sessions stay unchanged.', 'Enable auto-approve'))) return;
+            const result = await api('account-auto-approve', {name: a.name, on});
+            a.auto_approve = result.auto_approve;
+            await freshState();
+          } catch (error) {
+            failed(error);
+          } finally {
+            approve.checked = a.auto_approve;
+            approve.disabled = false;
+          }
+        });
+        label.append(approve, ' Auto-approve');
+        who.append(label);
+      }
 
       const command = a.command ? make('code', '', a.command) : make('span', 'hint acc-command-none', 'no command');
       command.title = a.command ? 'Runs Claude under this account in a terminal' : 'No shell command runs Claude under this account';

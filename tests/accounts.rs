@@ -223,7 +223,7 @@ set -eu
 case "$*" in
   login) touch "$CODEX_HOME/ok" ;;
   "login status") test -f "$CODEX_HOME/ok" ;;
-  "--no-alt-screen resume --last") echo ready > "$CODEX_HOME/started"; exec sleep 30 ;;
+  "--no-alt-screen --ask-for-approval never resume --last") echo ready > "$CODEX_HOME/started"; exec sleep 30 ;;
   *) exit 2 ;;
 esac
 "#).unwrap();
@@ -242,10 +242,19 @@ esac
     mac.fails(&["new", "-a", "codex2", "-p", &mac.env.work_dir()]);
     mac.ok(&["accounts", "show", "codex2"]);
     mac.fails(&["accounts", "headless", "codex2", "on"]);
+    mac.fails(&["accounts", "auto-approve", "main", "on"]);
+    assert!(mac.ok(&["accounts", "auto-approve", "codex2"]).contains("is off"));
+    mac.ok(&["accounts", "auto-approve", "codex2", "on"]);
+    assert!(mac.ok(&["accounts", "auto-approve", "codex2"]).contains("is on"));
+    assert!(mac.ok(&["accounts", "auto-approve", "codex"]).contains("is off"));
     let id = mac.env.start_with(&["new", "-a", "codex2", "-p", &mac.env.work_dir(), "--continue"], &[]);
     mac.env.wait_state(&id, "running");
     for _ in 0..50 {
-        if mac.path(".codex-account-2/started").exists() { return; }
+        if mac.path(".codex-account-2/started").exists() {
+            mac.ok(&["accounts", "auto-approve", "codex2", "off"]);
+            assert!(!mac.config().contains("auto_approve"));
+            return;
+        }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     panic!("Codex did not start in its own home");

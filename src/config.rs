@@ -39,6 +39,9 @@ pub struct Account {
     /// such as an API credit that covers the Agent SDK and `claude -p` only. (`clb accounts headless`)
     #[serde(default)]
     pub headless: bool,
+    /// Start Codex with --ask-for-approval never, preserving its sandbox.
+    #[serde(default)]
+    pub auto_approve: bool,
 }
 
 /// The lines of one `[[accounts]]` block in the config file.
@@ -50,6 +53,7 @@ fn account_block(a: &Account) -> String {
         toml_str(&a.usage_key)
     );
     if a.provider == Provider::Codex { block.push_str("provider = \"codex\"\n"); }
+    if a.auto_approve { block.push_str("auto_approve = true\n"); }
     if a.hidden {
         block.push_str("hidden = true\n");
     }
@@ -201,6 +205,9 @@ impl Config {
         let cfg: Config = toml::from_str(&text).with_context(|| format!("{} is not valid", path.display()))?;
         let mut seen = std::collections::HashSet::new();
         for a in &cfg.accounts {
+            if a.auto_approve && a.provider != Provider::Codex {
+                bail!("auto_approve is only available for Codex accounts ({})", a.name);
+            }
             if a.provider == Provider::Codex && (!Path::new(&a.config_dir).is_absolute() || a.headless) {
                 bail!("Codex account {} requires an absolute config_dir and interactive mode", a.name);
             }
@@ -305,6 +312,11 @@ impl Config {
     /// Everything else in the file (comments, order, the other accounts) stays as it is.
     pub fn set_hidden(paths: &Paths, name: &str, hidden: bool) -> Result<()> {
         Self::set_switch(paths, name, "hidden", hidden, |a| a.hidden)
+    }
+
+    pub fn set_auto_approve(paths: &Paths, account: &Account, on: bool) -> Result<()> {
+        if account.provider != Provider::Codex { bail!("auto-approve is only available for Codex accounts"); }
+        Self::set_switch(paths, &account.name, "auto_approve", on, |a| a.auto_approve)
     }
 
     /// Make an account's sessions headless (`headless = true`), or interactive again.

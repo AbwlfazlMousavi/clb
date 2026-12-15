@@ -1353,6 +1353,24 @@ fn every_account_through_the_page() {
     assert_eq!(code, 400);
 }
 
+#[test]
+fn codex_auto_approve_through_the_page() {
+    let env = Env::new();
+    let home = pretend_home();
+    let page = Page::start_with(&env, &[("HOME", home.path().to_str().unwrap())]);
+    page.ok("account-add", json!({"provider": "codex", "name": "codex2", "command": false}));
+    assert_eq!(page.api("account-auto-approve", json!({"name": "main", "on": true})).0, 400);
+    assert_eq!(page.api("account-auto-approve", json!({"name": "codex2"})).0, 400);
+    for on in [true, false] {
+        page.ok("account-auto-approve", json!({"name": "codex2", "on": on}));
+        for endpoint in ["state", "accounts-all"] {
+            let result = page.ok(endpoint, json!({}));
+            let account = result["accounts"].as_array().unwrap().iter().find(|a| a["name"] == "codex2").unwrap();
+            assert_eq!(account["auto_approve"], on);
+        }
+    }
+}
+
 /// A file put into a message on the page: its bytes as the whole body, its name in the address.
 fn upload(page: &Page, name: &str, bytes: &[u8]) -> (u16, Value) {
     let url = page.url(&format!("/api/upload?name={}", name.replace(' ', "%20")));

@@ -26,6 +26,13 @@ Use `--dir` to choose a folder and `--no-command` to skip creating a shell funct
 Set `codex_bin` at the top of ~/.clb/config.toml if CLB cannot find the executable.
 Accounts without a provider keep using Claude.
 
+To skip command approval prompts, enable **Auto-approve** under **All accounts** in
+the browser or run `clb accounts auto-approve codex2 on`. Omit `on` to check the setting
+or use `off` to restore Codex’s own policy. The switch defaults to off for each account.
+It adds `--ask-for-approval never` to new and resumed CLB launches, including those
+from Telegram. Codex keeps its configured sandbox, so blocked commands can fail without
+a prompt. Running sessions and direct shell launches stay unchanged.
+
 Use the same session list, screen, send, key, attach and close commands for both CLIs.
 Codex sessions show **running** while the terminal is live. Check the screen for prompts
 and progress. Use `--pick` or `--continue` with `clb new` to resume, and `/status` inside

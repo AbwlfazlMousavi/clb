@@ -277,6 +277,12 @@ pub fn launch(ctx: &Ctx, req: NewSession) -> Result<SessionMeta> {
             args.extend(["-u".into(), (*var).into()]);
         }
         args.extend([format!("CODEX_HOME={}", account.config_dir), format!("CLB_SESSION={id}"), ctx.cfg.codex_bin.clone(), "--no-alt-screen".into()]);
+        // Respect an explicit approval policy supplied by the local caller.
+        if account.auto_approve && !claude_args.iter().take_while(|a| a.as_str() != "--").any(|a| {
+            a.starts_with("-a") || a == "--ask-for-approval" || a.starts_with("--ask-for-approval=")
+        }) {
+            args.extend(["--ask-for-approval".into(), "never".into()]);
+        }
         for a in claude_args {
             match a.as_str() {
                 "--continue" => args.extend(["resume".into(), "--last".into()]),

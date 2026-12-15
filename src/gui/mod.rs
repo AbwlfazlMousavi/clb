@@ -136,7 +136,7 @@ pub const PARITY: &[(&str, &[&str])] = &[
     // (finding the accounts on this Mac) is "Look for new accounts".
     ("init", &["accounts-rescan"]),
     ("doctor", &["doctor"]),
-    ("accounts", &["state", "doctor", "accounts-rescan", "accounts-all", "account-add", "account-login", "account-show", "account-credit"]),
+    ("accounts", &["state", "doctor", "accounts-rescan", "accounts-all", "account-add", "account-login", "account-show", "account-auto-approve", "account-credit"]),
     ("new", &["new", "attach"]),
     ("ls", &["state", "others"]),
     ("ws", &["state", "ws-group", "ws-ungroup", "ws-rename", "ws-drop"]),
@@ -780,6 +780,13 @@ fn api(app: &App, name: &str, body: &Value) -> Answer {
             app.reload();
             Ok(json!({"name": done.name, "shown": shown, "note": done.feed.note(&done.name)}))
         }
+        "account-auto-approve" => {
+            let on = body.get("on").and_then(Value::as_bool).ok_or_else(|| fail(400, "expected on as a boolean"))?;
+            let account = ctx.account(&text("name")).map_err(|e| fail(400, e))?;
+            crate::config::Config::set_auto_approve(&ctx.paths, account, on).map_err(|e| fail(400, e))?;
+            app.reload();
+            Ok(json!({"auto_approve": on}))
+        }
         // `clb accounts add`
         "account-add" => {
             let write_command = body.get("command").and_then(Value::as_bool).unwrap_or(true);
@@ -1027,6 +1034,7 @@ fn state(app: &App) -> Value {
                 "name": a.name,
                 "provider": a.provider,
                 "hidden": a.hidden,
+                "auto_approve": a.auto_approve,
                 "five_hour": window(&u.five_hour, from.five_hour),
                 "seven_day": window(&u.seven_day, from.seven_day),
                 "seen_ago": if u.seen == 0 { Value::Null } else { json!(fmt_dur(now.saturating_sub(u.seen))) },
@@ -1124,6 +1132,7 @@ fn all_accounts(ctx: &Ctx) -> Value {
                 "folder": f.folder(),
                 "shown": f.shown(),
                 "in_config": f.in_config,
+                "auto_approve": f.in_config && ctx.account(&f.name).is_ok_and(|a| a.auto_approve),
                 "exists": f.exists,
                 "logged_in": login.logged_in,
                 "email": login.email,
