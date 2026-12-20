@@ -691,6 +691,7 @@ enum AccountCmd {
     },
     /// Skip command approval prompts for new Codex sessions, keeping the configured sandbox
     AutoApprove {
+        /// The Codex account (a name from `clb accounts`)
         name: String,
         /// Omit to show the current setting
         #[arg(value_parser = ["on", "off"])]

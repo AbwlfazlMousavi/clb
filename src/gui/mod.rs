@@ -1021,6 +1021,8 @@ fn state(app: &App) -> Value {
         None => Value::Null,
     };
     let limits = crate::limits::load(ctx);
+    // An account whose status line something took out of the usage feed reports nothing: put it back.
+    crate::feed::keep_wired(&ctx.cfg);
     // The accounts in the config's order, hidden ones too (marked, so that their running sessions
     // keep their colour). Nothing here ranks or recommends one.
     let accounts: Vec<Value> = ctx

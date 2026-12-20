@@ -108,8 +108,13 @@ clb takes in an account later (`clb accounts add`, `clb accounts show`, `clb acc
 the same on the page and in the bot) it wraps that account's status line the way the installer
 does: its own status line inside the feed (the default account's when it has none), a
 `settings.json.claude-usage.bak` copy, and a line in the feed's `install.json`, so the feed's own
-uninstall puts it back. `clb doctor` names a shown account whose status line does not go through
-the feed; `clb accounts show <name>` puts it through.
+uninstall puts it back. When something later rewrites an account's `settings.json` without the
+feed (Claude Code's `/statusline`, another tool's installer, a hand edit), that account would go
+quiet and its usage would stay as old as that moment. So whenever clb shows usage (at most once a
+minute) it puts the status line of a shown account back through the feed, wrapping the new one, if
+the feed's `install.json` still lists that folder (after the feed's own uninstall nothing is put
+back). `clb doctor` names a shown account whose status line does not go through the feed;
+`clb accounts show <name>` puts it through.
 
 ## On the Mac
 

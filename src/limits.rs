@@ -175,6 +175,8 @@ pub fn with_screen(mut usage: Usage, read: Option<&Read>, now: u64) -> (Usage, F
 /// An account's usage as every view shows it: the status lines' numbers, brought up to date by
 /// the last /usage reading where that is newer.
 pub fn usage_of(ctx: &Ctx, account: &crate::config::Account, now: u64) -> Usage {
+    // An account whose status line something took out of the feed reports nothing: put it back.
+    crate::feed::keep_wired(&ctx.cfg);
     let files = crate::usage::read(std::path::Path::new(&ctx.cfg.usage_dir), &account.usage_key, now);
     with_screen(files, load(ctx).get(&account.name), now).0
 }

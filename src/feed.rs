@@ -140,6 +140,50 @@ pub fn wired(cfg: &Config, config_dir: &str) -> Option<bool> {
     Some(is_wrapped(command, &home))
 }
 
+/// How often a running clb looks again whether something took an account's status line out of
+/// the feed (`keep_wired`).
+const RECHECK_SECS: u64 = 60;
+
+/// Put the shown accounts' status lines back through the feed when something else rewrote their
+/// `settings.json` without it (Claude Code's `/statusline`, another tool's installer, a hand edit):
+/// the feed then hears nothing from that account, and clb would show its usage as old as the day
+/// it happened. Only for a folder the feed's install record still lists, so that after the feed's
+/// own uninstall nothing is put back. Looks at most once a minute per process. Returns the
+/// accounts it put back.
+pub fn keep_wired(cfg: &Config) -> Vec<String> {
+    use std::sync::Mutex;
+    static LAST: Mutex<u64> = Mutex::new(0);
+    let now = crate::util::now_secs();
+    {
+        let Ok(mut last) = LAST.lock() else { return Vec::new() };
+        if *last != 0 && now.saturating_sub(*last) < RECHECK_SECS {
+            return Vec::new();
+        }
+        *last = now;
+    }
+    rewire(cfg)
+}
+
+/// `keep_wired` without its once-a-minute limit.
+fn rewire(cfg: &Config) -> Vec<String> {
+    let Some(home) = home(cfg) else { return Vec::new() };
+    let record = read_json(&home.join("install.json")).ok().flatten().unwrap_or_else(|| json!({}));
+    let mut put_back = Vec::new();
+    for account in cfg.shown() {
+        let folder = folder_of(&account.config_dir);
+        if record["folders"].get(folder.display().to_string().as_str()).is_none() {
+            continue;
+        }
+        if wired(cfg, &account.config_dir) != Some(false) {
+            continue;
+        }
+        if matches!(wire_with(&home, &folder), Ok(Wired::Now { .. })) {
+            put_back.push(account.name.clone());
+        }
+    }
+    put_back
+}
+
 /// Put one account's status line through the feed (nothing when there is no feed, or it does
 /// already). Its folder is made when it is not there yet, as for an account that was never used.
 pub fn wire(cfg: &Config, config_dir: &str) -> Wired {
@@ -285,6 +329,44 @@ mod tests {
         wire(&cfg, &mine.display().to_string());
         assert_eq!(settings(&mine)["statusLine"]["refreshInterval"], 5);
         assert_eq!(settings(&mine)["statusLine"]["command"], format!("{} my-line", home.join("feed").display()));
+    }
+
+    #[test]
+    fn a_status_line_something_rewrote_is_put_back() {
+        let (dir, home, _) = feed();
+        let wrapped = dir.path().join(".claude-account-3");
+        let stripped = dir.path().join(".claude-account-4");
+        let never = dir.path().join(".claude-account-5");
+        let hidden = dir.path().join(".claude-account-6");
+        let plain = r#"{"theme": "dark", "statusLine": {"type": "command", "command": "sh ~/.claude/statusline.sh"}}"#;
+        for folder in [&wrapped, &stripped, &never, &hidden] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("settings.json"), plain).unwrap();
+        }
+        let usage_dir = home.join("sessions").display().to_string();
+        let mut text = format!("usage_dir = {usage_dir:?}\n");
+        for (name, folder, hide) in [("a", &wrapped, false), ("b", &stripped, false), ("c", &never, false), ("d", &hidden, true)] {
+            text += &format!("[[accounts]]\nname = {name:?}\nconfig_dir = {:?}\nusage_key = {name:?}\nhidden = {hide}\n", folder.display().to_string());
+        }
+        let cfg: Config = toml::from_str(&text).unwrap();
+        for folder in [&wrapped, &stripped, &hidden] {
+            assert!(matches!(wire(&cfg, &folder.display().to_string()), Wired::Now { .. }));
+        }
+        assert!(rewire(&cfg).is_empty(), "nothing to do while every status line goes through the feed");
+
+        // Something writes `stripped`'s and `hidden`'s settings again, without the feed.
+        let mine = r#"{"theme": "light", "statusLine": {"type": "command", "command": "my-line"}}"#;
+        std::fs::write(stripped.join("settings.json"), mine).unwrap();
+        std::fs::write(hidden.join("settings.json"), mine).unwrap();
+        assert_eq!(rewire(&cfg), vec!["b".to_string()], "only a shown account the feed was installed in");
+        let now = settings(&stripped);
+        assert_eq!(now["theme"], "light", "the rest of the new settings stays");
+        assert_eq!(now["statusLine"]["command"], format!("{} my-line", home.join("feed").display()), "the new status line is the one wrapped");
+        assert_eq!(settings(&never)["statusLine"]["command"], "sh ~/.claude/statusline.sh", "a folder the feed was never put in is left alone");
+        assert_eq!(settings(&hidden)["statusLine"]["command"], "my-line", "a hidden account is left alone");
+        let record: Value = serde_json::from_str(&std::fs::read_to_string(home.join("install.json")).unwrap()).unwrap();
+        assert_eq!(record["folders"][stripped.display().to_string()]["command"], "my-line", "uninstalling puts back the new one");
+        assert!(rewire(&cfg).is_empty());
     }
 
     #[test]

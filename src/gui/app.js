@@ -47,6 +47,8 @@
     follow: true,        // keep the bottom of the screen in view
     logins: {},          // account name -> logged in? (from the last check)
     blocks: new Map(),   // mark in the message box ("[Image #1]", …) -> what it stands for
+    boxFor: '',          // the session whose draft is in the message box now
+    blocksBy: {},        // session id -> its own blocks (view.blocks is the shown session's)
     dragging: false,     // a card is being dragged: the list is not drawn again meanwhile
     orderWanted: null,   // the order just dragged into, until the server's list says the same
     orderWantedAt: 0,
@@ -1101,6 +1103,77 @@
     $('btn-close-all').hidden = running.length === 0;
   }
 
+  // ---- each session's own draft --------------------------------------------------------------------
+  // What is written in the message box belongs to the session it was written for, and is kept in
+  // the browser (localStorage), so that it is still there after a switch, a reload or a restart of
+  // the browser, until it is sent.
+  const DRAFT = 'clb-draft:';
+
+  function keptBlock(b) {
+    return { kind: b.kind, n: b.n, mark: b.mark, name: b.name, size: b.size, content: b.content, file: b.file };
+  }
+
+  function loadDraft(id) {
+    try { return JSON.parse(localStorage.getItem(DRAFT + id) || 'null'); } catch (e) { return null; }
+  }
+
+  function storeDraft(id, draft) {
+    try {
+      if (draft && draft.text) localStorage.setItem(DRAFT + id, JSON.stringify(draft));
+      else localStorage.removeItem(DRAFT + id);
+    } catch (e) { /* full or private mode: kept only while the page is open */ }
+  }
+
+  function saveDraft() {
+    const id = view.boxFor;
+    if (!id) return;
+    const text = $('text').value;
+    storeDraft(id, { text, blocks: blocksIn(text).filter((b) => !b.pending).map(keptBlock) });
+  }
+
+  // A file that finished going to the Mac after its session was left: into that session's kept draft.
+  function fileIntoDraft(id, old, b) {
+    const draft = loadDraft(id);
+    if (!draft) return;
+    draft.text = draft.text.split(old).join(b.mark);
+    if (!draft.text.includes(b.mark)) return;
+    draft.blocks = (draft.blocks || []).filter((one) => one.mark !== b.mark).concat([keptBlock(b)]);
+    storeDraft(id, draft);
+  }
+
+  // A session that goes on under a new id (resumed, moved) keeps what was written for it.
+  function carryDraft(from, to) {
+    const draft = loadDraft(from);
+    if (draft && from !== to && !loadDraft(to)) storeDraft(to, draft);
+  }
+
+  // Puts the shown session's draft in the box, after keeping the one that was there.
+  function syncDraft() {
+    if (view.boxFor === view.selected) return;
+    saveDraft();
+    const id = view.selected;
+    const draft = id ? loadDraft(id) : null;
+    if (!view.blocksBy[id]) {
+      view.blocksBy[id] = new Map(((draft && draft.blocks) || []).map((b) => [b.mark, Object.assign({ url: '' }, b, { pending: false })]));
+    }
+    view.boxFor = id;
+    view.blocks = view.blocksBy[id];
+    $('text').value = (draft && draft.text) || '';
+    $('text').dispatchEvent(new Event('input'));
+  }
+
+  // A session that is forgotten takes its draft with it.
+  function pruneDrafts() {
+    if (!view.data) return;
+    const known = new Set(view.data.sessions.map((s) => s.id));
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(DRAFT) && !known.has(k.slice(DRAFT.length))) localStorage.removeItem(k);
+      }
+    } catch (e) { /* ignore */ }
+  }
+
   function select(id) {
     if (view.selected !== id) {
       view.selected = id;
@@ -1116,6 +1189,7 @@
       resetRecall();
       try { sessionStorage.setItem('clb-selected', id); } catch (e) { /* ignore */ }
     }
+    syncDraft();
     renderSessions();
     renderPanel();
     refreshScreen();
@@ -1124,6 +1198,7 @@
 
   // ---- the panel ---------------------------------------------------------------------------------
   function renderPanel() {
+    syncDraft();
     const s = current();
     $('panel').hidden = !s;
     $('empty').hidden = !!s;
@@ -1415,6 +1490,7 @@
       $('version').textContent = 'v' + view.data.version;
       if ($('dlg-telegram').open && !pairTimer) renderTelegram(view.data.telegram);
       if (view.selected && !current()) view.selected = '';
+      pruneDrafts();
       renderHello();
       renderKeyboard();
       renderFolds();
@@ -1603,7 +1679,7 @@
         // The question's "Type something." choice takes the text.
         const bind = view.screen.bind;
         await api('answer', { id, text: message.text, files: message.files, bind });
-        box.value = '';
+        if (view.boxFor === id) { box.value = ''; saveDraft(); } else storeDraft(id, null);
         pruneBlocks();
         // That question is answered: the box is for prompts again, without waiting for the next look.
         view.answered = { bind, until: Date.now() + 4000 };
@@ -1612,7 +1688,9 @@
         toast('Answered in your own words');
       } else {
         const sent = await api('send', { id, text: message.text, files: message.files, force: !!force, now: !!now });
-        if (!force) box.value = '';
+        if (!force) {
+          if (view.boxFor === id) { box.value = ''; saveDraft(); } else storeDraft(id, null);
+        }
         resetRecall();
         view.held = null;
         pruneBlocks();
@@ -1752,27 +1830,33 @@
       const n = nextBlockNumber();
       const mark = picture ? '[Image #' + n + ']' : '[File #' + n + ' ' + name + ']';
       const block = { kind: picture ? 'image' : 'file', n, mark, name, size: file.size, pending: true, url: picture ? URL.createObjectURL(file) : '' };
-      view.blocks.set(mark, block);
+      const blocks = view.blocks;   // the session's own, which stays its own after a switch
+      const owner = view.boxFor;
+      blocks.set(mark, block);
       // With a space after it, as a terminal puts one after a dropped file's path.
       insertInBox(mark + ' ');
       uploadFile(file, name).then((kept) => {
         block.file = kept.file;
         block.pending = false;
+        const first = block.mark;
         // The Mac knows a picture by its content: it may be a file after all, or the other way round.
         if (kept.image !== (block.kind === 'image')) {
           const box = $('text');
           const old = block.mark;
           block.kind = kept.image ? 'image' : 'file';
           block.mark = kept.image ? '[Image #' + block.n + ']' : '[File #' + block.n + ' ' + name + ']';
-          view.blocks.delete(old);
-          view.blocks.set(block.mark, block);
-          const at = box.value.indexOf(old);
+          blocks.delete(old);
+          blocks.set(block.mark, block);
+          const at = view.boxFor === owner ? box.value.indexOf(old) : -1;
           if (at >= 0) box.setRangeText(block.mark, at, at + old.length, 'preserve');
         }
+        if (view.boxFor === owner) saveDraft();
+        else fileIntoDraft(owner, first, block);
         renderBlocks();
       }).catch((error) => {
         toast(name + ' could not be put into the message: ' + error.message, true);
-        takeOut(block);
+        if (view.boxFor === owner) takeOut(block);
+        else blocks.delete(block.mark);
       });
     }
     renderBlocks();
@@ -1790,7 +1874,7 @@
     const shown = blocksIn($('text').value);
     list.replaceChildren(...shown.map((block) => {
       const item = make('li', 'block ' + block.kind + (block.pending ? ' pending' : ''));
-      if (block.kind === 'image') {
+      if (block.kind === 'image' && block.url) {
         const picture = make('img');
         picture.src = block.url;
         picture.alt = '';
@@ -2202,6 +2286,7 @@
         if (!yes) return;
         made = await api('resume', { id, risky: true });
       }
+      carryDraft(id, made.id);
       await freshState();
       setTab('screen');
       select(made.id);
@@ -2260,6 +2345,7 @@
         made = await api('move', { id, account: chosen.value, risky: true });
       }
       $('dlg-move').close();
+      carryDraft(id, made.id);
       await freshState();
       setTab('screen');
       select(made.id);
@@ -2831,6 +2917,8 @@
     });
     $('text').addEventListener('input', renderSuggestion);
     $('text').addEventListener('input', recallEdited);
+    $('text').addEventListener('input', saveDraft);
+    window.addEventListener('pagehide', saveDraft);
     $('text').addEventListener('blur', () => setTimeout(hideHints, 150));
     $('text').addEventListener('keydown', (event) => {
       if (!event.isComposing && hintKey(event)) { event.preventDefault(); return; }
