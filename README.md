@@ -212,8 +212,8 @@ When Claude asks something, the session waits and `clb screen <id>` shows the di
 - **Hints**: `clb hints <id> /mo` or `clb hints <id> @src/` prints what Claude itself suggests while
   that is being typed: its commands, your own commands and skills, files and folders. clb keeps no
   list of its own. It types the word into the session's input box, reads the list Claude draws
-  above the box, and takes the word out again. Claude shows a few rows at a time and scrolls with
-  the down arrow; `--more` reads further down the same list (up to 15). A name Claude had to cut
+  next to the box (under it in newer versions of Claude Code, above it in older ones), and takes the word out again. Claude shows a few rows at a time and scrolls with
+  the down arrow; `--more` reads further down the same list (up to 60). A name Claude had to cut
   short on the screen (`…:long-plugin-command`) is not offered, because it cannot be written from
   what is shown; type such a command yourself.
 

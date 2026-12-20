@@ -1961,24 +1961,48 @@
   }
 
   let hintTimer = 0;
-  function askForHints() {
+  let hintAsked = 0;   // counts the questions, so that only the answer to the last one is shown
+  function askForHints(tabbed) {
     clearTimeout(hintTimer);
     const found = hintWord();
     const s = current();
     // Not while a dialog is open: asking means typing into the session's input box.
-    if (!found || !s || !s.alive || ['waiting', 'starting', 'attention'].includes(s.kind)) { hideHints(); return; }
-    hintTimer = setTimeout(async () => {
+    if (!found || !s || !s.alive || s.headless || ['waiting', 'starting', 'attention'].includes(s.kind)) { hideHints(); return false; }
+    const ask = async () => {
       const id = view.selected;
+      const asked = ++hintAsked;
       try {
         const data = await api('hints', { id, text: found.word });
         const now = hintWord();
-        if (id !== view.selected || !now || now.word !== found.word) return;
+        if (asked !== hintAsked || id !== view.selected || !now || now.word !== found.word) return;
         view.hints = data.hints.filter((hint) => hint.kind !== 'other');
         view.hintsMore = false;
         view.hint = -1;
         renderHints();
-      } catch (error) { hideHints(); }
-    }, 300);
+        // Tab was pressed before the list came: it takes the first row, as Tab does in Claude.
+        if (tabbed && view.hints.length) takeHint(0);
+      } catch (error) { if (asked === hintAsked) hideHints(); }
+    };
+    // Tab asks at once; typing waits for a pause, so that each key does not ask again.
+    if (tabbed) ask(); else hintTimer = setTimeout(ask, 250);
+    return true;
+  }
+
+  // Tab in the box, as in Claude's own input box: the marked (or first) row of the list, the list
+  // first when it has not come yet, or Claude's suggestion for an empty box.
+  function tabKey(event) {
+    if (event.key !== 'Tab' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
+    const box = $('text');
+    if (hintWord()) {
+      askForHints(true);
+      return true;
+    }
+    const chip = $('suggestion');
+    if (box.value === '' && !chip.hidden && chip.dataset.text) {
+      chip.click();
+      return true;
+    }
+    return false;
   }
 
   async function moreHints() {
@@ -2889,7 +2913,7 @@
     $('tab-result').addEventListener('click', () => setTab('result'));
 
     $('composer').addEventListener('submit', (event) => { event.preventDefault(); sendText(false); });
-    $('text').addEventListener('input', askForHints);
+    $('text').addEventListener('input', () => askForHints(false));
     $('text').addEventListener('input', renderBlocks);
     $('text').addEventListener('paste', onPaste);
     $('btn-attach').addEventListener('click', () => $('attach-input').click());
@@ -2922,6 +2946,7 @@
     $('text').addEventListener('blur', () => setTimeout(hideHints, 150));
     $('text').addEventListener('keydown', (event) => {
       if (!event.isComposing && hintKey(event)) { event.preventDefault(); return; }
+      if (!event.isComposing && tabKey(event)) { event.preventDefault(); return; }
       if (!event.isComposing && recallKey(event)) { event.preventDefault(); return; }
       // Ctrl+Enter / ⌘+Enter: Claude's "send now", not queued behind the running step.
       if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); sendText(false, true); return; }

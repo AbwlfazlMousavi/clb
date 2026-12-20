@@ -37,7 +37,7 @@ fn is_border(line: &str) -> bool {
 fn marker(row: &str) -> Option<char> {
     let mut chars = row.chars();
     let sign = chars.next()?;
-    (chars.next() == Some(' ') && !sign.is_alphanumeric() && !"-•⏺⎿>#│|/…".contains(sign)).then_some(sign)
+    (chars.next() == Some(' ') && !sign.is_alphanumeric() && !"-•⏺⎿>#│|/…↓↑".contains(sign)).then_some(sign)
 }
 
 /// Where a description starts in a command row: after the name and at least two spaces.
@@ -48,23 +48,39 @@ fn split_columns(text: &str) -> (&str, &str) {
     }
 }
 
-/// The suggestion list on a screen: the rows the CLI draws right above its input box.
+/// The suggestion list on a screen: the rows the CLI draws next to its input box.
 pub fn parse(screen: &str) -> Vec<Hint> {
     parse_marked(screen).0
 }
 
 /// The list, and what the row with the CLI's cursor (`❯`) says, when a row has it.
+///
+/// Newer CLIs draw the list under the input box, in place of the status line; older ones drew it
+/// right above the box. Under the box comes first; what the status line says there (`◆ Opus …`)
+/// is no list, so only a list with a command or a file in it counts.
 fn parse_marked(screen: &str) -> (Vec<Hint>, Option<String>) {
     let lines: Vec<&str> = screen.lines().collect();
-    let mut marked: Option<String> = None;
     // The input box: a line that starts with `❯`, with a border line right above it. The last one.
     let Some(input) = (1..lines.len()).rev().find(|i| lines[*i].starts_with('❯') && is_border(lines[*i - 1])) else {
         return (Vec::new(), None);
     };
+    if input + 1 < lines.len() && is_border(lines[input + 1]) {
+        let below = read_rows(lines[input + 2..].iter().copied().collect(), false);
+        if below.0.iter().any(|h| h.kind != "other") {
+            return below;
+        }
+    }
+    read_rows(lines[..input - 1].iter().rev().copied().collect(), true)
+}
+
+/// The rows of a list, read from the row next to the input box outwards (`upwards`: the rows
+/// above it, nearest first).
+fn read_rows(rows: Vec<&str>, upwards: bool) -> (Vec<Hint>, Option<String>) {
+    let mut marked: Option<String> = None;
     let mut hints: Vec<Hint> = Vec::new();
-    // A description that runs on to a second row belongs to the row above it.
+    // A description that runs on to a second row belongs to the row it continues.
     let mut carried = String::new();
-    for line in lines[..input - 1].iter().rev().take(12) {
+    for line in rows.into_iter().take(if upwards { 12 } else { 40 }) {
         let indent = line.len() - line.trim_start().len();
         let text = line.trim();
         let row = text.strip_prefix('❯').map(str::trim_start).unwrap_or(text);
@@ -83,26 +99,37 @@ fn parse_marked(screen: &str) -> (Vec<Hint>, Option<String>) {
                 if text.starts_with('❯') {
                     marked = Some(hint.value.clone());
                 }
-                if !carried.is_empty() {
+                if upwards && !carried.is_empty() {
                     hint.description = format!("{} {}", hint.description.trim_end_matches('…'), carried).trim().to_string();
                     carried.clear();
                 }
                 hints.push(hint);
             }
             // Far to the right and not a row of its own: the rest of a description.
-            None if indent >= 16 && !text.is_empty() && !is_border(line) => carried = format!("{text} {carried}").trim().to_string(),
+            None if indent >= 16 && !text.is_empty() && !is_border(line) => {
+                if upwards {
+                    carried = format!("{text} {carried}").trim().to_string();
+                } else if let Some(last) = hints.last_mut() {
+                    last.description = format!("{} {}", last.description.trim_end_matches('…'), text).trim().to_string();
+                }
+            }
+            // "↓ 12 more": the CLI scrolls the rest into view with ↓.
+            None if !upwards && (text.starts_with('↓') || text.starts_with('↑')) => continue,
             None => break,
         }
     }
-    hints.reverse();
+    if upwards {
+        hints.reverse();
+    }
     // A name the CLI had to cut short (`…`) cannot be written, so it is not offered.
     hints.retain(|h| !h.value.contains('…') && !h.value.is_empty());
     (hints, marked)
 }
 
 /// With `more`: at most this many suggestions, and at most this many presses of ↓ to find them.
-const MORE: usize = 15;
-const MORE_STEPS: usize = 24;
+/// (Newer CLIs show about twenty rows at a time, so ↓ has to go through those first.)
+const MORE: usize = 60;
+const MORE_STEPS: usize = 60;
 
 /// Ask Claude what it suggests for a `/…` or `@…` that is being typed in a session.
 ///
@@ -209,6 +236,43 @@ mod tests {
         assert_eq!(hints[1].description, "Show QR code to download the Claude mobile app");
         assert!(hints[2].description.starts_with("Render the user's morning brief as a styled HTML artifact"));
         assert!(hints.iter().all(|h| h.kind == "command"));
+    }
+
+    #[test]
+    fn the_list_under_the_input_box() {
+        // Newer CLIs: the list in place of the status line, with "↓ N more" under it.
+        let screen = "\
+✻ Brewed for 19m 9s · done 3:09 PM
+
+─────────────────────────────────────────────────────────────────────── QA PWA ─
+❯ /mo
+────────────────────────────────────────────────────────────────────────────────
+  ❯ /model                          Switch model (currently Opus 5.5)
+    /mobile                         Show QR code to download the Claude mobil…
+    /morning                        Render the user's morning brief as a styl…
+    ↓ 12 more
+";
+        let (hints, marked) = parse_marked(screen);
+        let values: Vec<&str> = hints.iter().map(|h| h.value.as_str()).collect();
+        assert_eq!(values, ["/model", "/mobile", "/morning"]);
+        assert_eq!(marked.as_deref(), Some("/model"));
+        assert_eq!(hints[0].description, "Switch model (currently Opus 5.5)");
+        let files = "\
+─────────────────────────────────────────────────────────────────────── QA PWA ─
+❯ @src
+────────────────────────────────────────────────────────────────────────────────
+    + ../../../sdk/typescript/src/
+    + src/main.rs
+    ↓ 3 more
+
+
+";
+        let values: Vec<String> = parse(files).into_iter().map(|h| h.value).collect();
+        assert_eq!(values, ["../../../sdk/typescript/src/", "src/main.rs"]);
+        assert!(parse(files).iter().all(|h| h.kind == "path"));
+        // Only the status line under the box: no list.
+        let idle = "────────────────\n❯ \n────────────────\n  ◆ Opus 5.5 │ ctx 0%\n  ⏵⏵ auto mode on";
+        assert!(parse(idle).is_empty());
     }
 
     #[test]
