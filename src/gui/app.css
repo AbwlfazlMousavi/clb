@@ -581,7 +581,12 @@ body.kbd-on .screen:focus { border-color: var(--accent); box-shadow: 0 0 0 2px v
 .masked { -webkit-text-security: disc; }
 
 /* What Claude suggests for a /command or an @file. */
-.hints { list-style: none; margin: 0; padding: 5px; border-radius: 14px; background: var(--glass-strong); }
+/* Over the screen, right above the text box: it never pushes the box away while you type. */
+.hints {
+  list-style: none; margin: 0; padding: 5px; border-radius: 14px; background: var(--glass-strong);
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 30;
+  max-height: min(340px, 45vh); overflow-y: auto; overscroll-behavior: contain;
+}
 .hints li { display: grid; grid-template-columns: minmax(120px, max-content) 1fr; gap: 12px; padding: 6px 10px; border-radius: 10px; cursor: pointer; align-items: baseline; }
 .hints li[aria-selected="true"], .hints li:hover { background: var(--accent-soft); }
 .hints .hint-value { font-family: var(--mono); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
@@ -610,7 +615,7 @@ body.kbd-on .screen:focus { border-color: var(--accent); box-shadow: 0 0 0 2px v
 .composer textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); outline: none; }
 .composer-side { display: flex; flex-direction: column; gap: 6px; }
 .composer-side button { white-space: nowrap; }
-.composer-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.composer-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; position: relative; }
 .composer-main textarea { flex: 1 1 auto; }
 /* Files being dragged over the page: they go into the message. */
 .composer.dropping textarea { border: 1px dashed var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent-soft); }

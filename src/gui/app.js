@@ -1958,6 +1958,9 @@
       list.append(more);
     }
     list.hidden = view.hints.length === 0;
+    // The marked row stays in view while ↑ ↓ go through a list that scrolls.
+    const marked = list.children[view.hint];
+    if (marked) marked.scrollIntoView({ block: 'nearest' });
   }
 
   let hintTimer = 0;

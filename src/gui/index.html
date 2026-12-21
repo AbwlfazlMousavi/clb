@@ -123,10 +123,10 @@
       <div id="keypad" class="keypad" role="group" aria-label="Keys to press in the session"></div>
       <div id="keypad-more" class="keypad" role="group" aria-label="More keys" hidden></div>
       <div id="snippets" class="snippets" role="group" aria-label="Snippets: saved text to put into your prompt"></div>
-      <ul id="hints" class="hints" role="listbox" aria-label="What Claude suggests" hidden></ul>
       <button id="suggestion" class="suggestion" type="button" hidden></button>
       <form id="composer" class="composer">
         <div class="composer-main">
+          <ul id="hints" class="hints" role="listbox" aria-label="What Claude suggests" hidden></ul>
           <label class="visually-hidden" for="text">Text to type into the session</label>
           <textarea id="text" rows="2" dir="auto" placeholder="Message Claude… (drop or paste files and pictures here)"></textarea>
           <ul id="blocks" class="blocks" aria-label="Files and pasted text in the message" hidden></ul>
@@ -437,7 +437,7 @@
     <p>As in a terminal, <kbd>↑</kbd> in the box (on its first line) brings back the last prompt or <code>/command</code> you sent to this session, <kbd>↑</kbd> again the one before, and <kbd>↓</kbd> goes forward again, past the newest to what you were writing. It has what was sent from here, from the bot, with <code>clb send</code> or in the session's own window, and it comes along when you resume the session.</p>
 
     <h3>Claude's own hints for / and @</h3>
-    <p>While you write a word that starts with <code>/</code> (a command) or <code>@</code> (a file or folder), anywhere in your text, a list appears above the text box. You can ignore it and keep writing; choosing from it puts the choice into your text in place of that word. It is the list Claude itself shows in its input box: its commands, your own commands and skills, and the files and folders it finds. <kbd>↓</kbd> and <kbd>↑</kbd> move through it, <kbd>Tab</kbd> takes the marked one (or the first; pressed before the list has come, it waits for it and takes its first row, as Tab does in Claude), a click takes that one, <kbd>Esc</kbd> hides it. In an empty box, <kbd>Tab</kbd> takes Claude's suggested next prompt. Choosing a folder shows what is inside it. Claude shows a few rows at a time and scrolls with the down arrow: the row <b>More…</b> reads further down its list (up to 60), and typing more letters narrows it down.</p>
+    <p>While you write a word that starts with <code>/</code> (a command) or <code>@</code> (a file or folder), anywhere in your text, a list opens over the screen, right above the text box (it scrolls when Claude suggests many). You can ignore it and keep writing; choosing from it puts the choice into your text in place of that word. It is the list Claude itself shows in its input box: its commands, your own commands and skills, and the files and folders it finds. <kbd>↓</kbd> and <kbd>↑</kbd> move through it, <kbd>Tab</kbd> takes the marked one (or the first; pressed before the list has come, it waits for it and takes its first row, as Tab does in Claude), a click takes that one, <kbd>Esc</kbd> hides it. In an empty box, <kbd>Tab</kbd> takes Claude's suggested next prompt. Choosing a folder shows what is inside it. Claude shows a few rows at a time and scrolls with the down arrow: the row <b>More…</b> reads further down its list (up to 60), and typing more letters narrows it down.</p>
     <p>To get the list, clb types the word into the session's input box, reads the list and takes the word out again. It does not do that while a dialog is open.</p>
 
     <h3>While Claude is working: send now</h3>
