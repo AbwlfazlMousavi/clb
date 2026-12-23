@@ -480,7 +480,9 @@
     const box = $('machines');
     box.replaceChildren();
     for (const m of view.data.hardware || []) {
-      const chip = make('span', 'machine' + (m.reachable ? '' : ' off'));
+      // A reading every few seconds; one much older than that is not how the machine is now.
+      const stale = m.reachable && m.age > 30;
+      const chip = make('span', 'machine' + (m.reachable && !stale ? '' : ' off'));
       chip.append(make('b', '', m.name));
       const svg = shape('svg', { viewBox: '0 0 36 24', 'aria-hidden': 'true' });
       const values = [['C', m.cpu], ['R', m.ram], ['G', m.gpu]];
@@ -501,6 +503,7 @@
       chip.title = m.reachable
         ? m.name + ' · CPU ' + m.cpu + '% (load ' + m.load + ' of ' + m.threads + ') · RAM ' + m.ram + '% (' + m.ram_free_gb + ' of ' + m.ram_total_gb + ' GB free) · ' + gpu + (m.note ? ' · ' + m.note : '')
         : m.name + ' cannot be reached';
+      if (stale) chip.title += ' · this reading is ' + m.age + ' s old: ' + m.name + ' does not answer now';
       if (m.note) chip.classList.add('noted');
       box.append(chip);
     }

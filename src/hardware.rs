@@ -15,6 +15,9 @@ pub struct Machine {
     /// The load of the last minute, and how many CPU threads share it.
     pub load: f32,
     pub threads: u32,
+    /// How busy the CPU really was over the last second, in percent, when the machine says
+    /// (`/proc/stat` read twice). The load also counts what waits for the CPU, and over a minute.
+    pub busy: Option<f32>,
     pub ram_total_gb: f32,
     pub ram_free_gb: f32,
     /// How busy the GPU is, in percent, when the machine says.
@@ -29,8 +32,12 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// CPU use in percent: the load against the number of threads.
+    /// CPU use in percent: what the CPU did over the last second, or else the load against the
+    /// number of threads.
     pub fn cpu(&self) -> f32 {
+        if let Some(busy) = self.busy {
+            return busy.clamp(0.0, 100.0);
+        }
         if self.threads == 0 {
             return 0.0;
         }
@@ -146,11 +153,13 @@ pub fn here() -> Machine {
 /// What is asked of the second machine, as `KEY=value` lines. When the session there runs in a
 /// container, the container sees only its own share of the CPU and the memory: the machine's own
 /// numbers can then be taken from a capacity file the host writes (`remote_capacity_file`: lines
-/// such as `LOAD1=35.2`, `MEM_AVAIL_GB=36`, `STATE=busy`, `WHY="a CI run has it"`) and from `/sys`
+/// such as `LOAD1=35.2`, `CPU_PCT=87`, `MEM_AVAIL_GB=36`, `STATE=busy`, `WHY="a CI run has it"`) and from `/sys`
 /// (all CPU threads). Without that file, the machine's (or container's) own view is used.
 fn remote_command(capacity_file: &str) -> String {
     let capacity = if capacity_file.is_empty() { String::new() } else { format!("cat '{capacity_file}' 2>/dev/null; ") };
-    format!("{capacity}echo \"CPUS=$(cat /sys/devices/system/cpu/present 2>/dev/null)\"; echo \"NPROC=$(nproc)\"; echo \"LOADAVG=$(cut -d' ' -f1 /proc/loadavg)\"; awk '/MemTotal/{{t=$2}}/MemAvailable/{{a=$2}}END{{print \"MEMKB=\" t \" \" a}}' /proc/meminfo; echo \"GPU=$(nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1)\"")
+    // `/proc/stat` twice, a second apart: the CPU's own counters, for how busy it is now. (In an
+    // LXC container lxcfs shows the host's counters for the container's CPUs.)
+    format!("{capacity}echo \"STAT1=$(head -1 /proc/stat)\"; sleep 1; echo \"STAT2=$(head -1 /proc/stat)\"; echo \"CPUS=$(cat /sys/devices/system/cpu/present 2>/dev/null)\"; echo \"NPROC=$(nproc)\"; echo \"LOADAVG=$(cut -d' ' -f1 /proc/loadavg)\"; awk '/MemTotal/{{t=$2}}/MemAvailable/{{a=$2}}END{{print \"MEMKB=\" t \" \" a}}' /proc/meminfo; echo \"GPU=$(nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1)\"")
 }
 
 /// How many CPU threads a range such as `0-31` or `0-7,16-23` names.
@@ -162,6 +171,22 @@ fn threads_in(ranges: &str) -> u32 {
             Some(to.parse::<u32>().ok()?.checked_sub(from.parse::<u32>().ok()?)? + 1)
         })
         .sum()
+}
+
+/// How busy the CPU was between two `cpu …` lines of `/proc/stat`, in percent: the time not
+/// idle (idle and iowait are idle) against all the time, guest time left out (it is counted in user).
+fn busy_between(first: &str, second: &str) -> Option<f32> {
+    let ticks = |line: &str| -> Option<Vec<u64>> {
+        let mut words = line.split_whitespace();
+        (words.next()? == "cpu").then_some(())?;
+        let numbers: Vec<u64> = words.take(8).map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        (numbers.len() >= 4).then_some(numbers)
+    };
+    let (a, b) = (ticks(first)?, ticks(second)?);
+    let delta: Vec<u64> = a.iter().zip(&b).map(|(x, y)| y.saturating_sub(*x)).collect();
+    let all: u64 = delta.iter().sum();
+    let idle = delta[3] + delta.get(4).copied().unwrap_or(0);
+    (all > 0).then(|| (all - idle) as f32 / all as f32 * 100.0)
 }
 
 /// The second machine's answer. `host_ram_gb`: the machine's memory, for when the answer comes
@@ -189,6 +214,9 @@ pub fn parse_remote(name: &str, out: &str, host_ram_gb: u32) -> Option<Machine> 
         reachable: true,
         load,
         threads,
+        // The host's own word (all of its threads) first; else the counters the answer brought (in a
+        // container: only the threads it may use).
+        busy: number("CPU_PCT").or_else(|| value("STAT1").zip(value("STAT2")).and_then(|(a, b)| busy_between(&a, &b))),
         ram_total_gb: total,
         ram_free_gb: free.min(total),
         gpu: gpu.first().copied(),
@@ -222,8 +250,25 @@ pub fn remote(ctx: &Ctx) -> Option<Remote> {
 
 /// The second machine, asked over ssh (never a password prompt: it fails instead).
 pub fn ask(remote: &Remote) -> Machine {
+    ask_through(remote, None)
+}
+
+/// The same, over one ssh connection that is kept open (`control`: the socket's path) so that a
+/// reading every few seconds does not log in again each time (through a jump host, that is most of
+/// the time a reading takes). The connection closes itself a minute after the last reading.
+pub fn ask_through(remote: &Remote, control: Option<&std::path::Path>) -> Machine {
     let unreachable = Machine { name: remote.name.clone(), seen: now_secs(), ..Machine::default() };
-    run("/usr/bin/ssh", &["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", &remote.host, &remote_command(&remote.capacity_file)], Duration::from_secs(14))
+    let mut args: Vec<String> = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8"].iter().map(|s| s.to_string()).collect();
+    if let Some(path) = control {
+        for option in ["ControlMaster=auto".to_string(), format!("ControlPath={}", path.display()), "ControlPersist=60".to_string()] {
+            args.push("-o".into());
+            args.push(option);
+        }
+    }
+    args.push(remote.host.clone());
+    args.push(remote_command(&remote.capacity_file));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run("/usr/bin/ssh", &args, Duration::from_secs(14))
         .and_then(|out| parse_remote(&remote.name, &out, remote.ram_gb))
         .unwrap_or(unreachable)
 }
@@ -261,7 +306,24 @@ mod tests {
         assert!(parse_remote("devbox", "", 64).is_none());
         // The command asks for the capacity file only when there is one, quoted.
         assert!(remote_command("/srv/capacity").starts_with("cat '/srv/capacity' 2>/dev/null; echo"));
-        assert!(remote_command("").starts_with("echo \"CPUS="));
+        assert!(remote_command("").starts_with("echo \"STAT1="));
+    }
+
+    #[test]
+    fn how_busy_the_cpu_really_is() {
+        // A load of 41 on 32 threads, while the CPU was busy 88.5% of the last second: that, not 100.
+        let answer = "LOAD1=41.0\nMEM_AVAIL_GB=28\nSTAT1=cpu  28568536 6333 3448103 45731280 377828 0 68968 0 0 0\nSTAT2=cpu  28571236 6334 3448533 45731680 377836 0 68978 0 0 0\nCPUS=0-31\nNPROC=28\nLOADAVG=41.0\nMEMKB=55574528 29385141\nGPU=0, 20837, 24576\n";
+        let machine = parse_remote("bigbox", answer, 64).unwrap();
+        assert_eq!(machine.cpu().round(), 89.0);
+        assert_eq!(machine.load, 41.0);
+        // The host's capacity file knows all of its threads: its word is taken.
+        let host = parse_remote("bigbox", &format!("CPU_PCT=87\n{answer}"), 64).unwrap();
+        assert_eq!(host.cpu(), 87.0);
+        // Without the counters (an older answer), the load as before.
+        let old = parse_remote("bigbox", "LOAD1=16.0\nMEM_AVAIL_GB=28\nCPUS=0-31\nMEMKB=1 1\n", 64).unwrap();
+        assert_eq!((old.busy, old.cpu()), (None, 50.0));
+        assert_eq!(busy_between("cpu 10 0 10 80 0", "cpu 10 0 10 80 0"), None, "no time between them");
+        assert_eq!(busy_between("intr 1 2 3 4", "intr 5 6 7 8"), None);
     }
 
     #[test]

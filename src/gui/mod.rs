@@ -355,22 +355,35 @@ fn serve(ctx: Ctx, port: u16, open: bool) -> Result<i32> {
             }
         });
     }
-    // This Mac every 5 seconds; the second machine (one short ssh command) every 20.
+    // This Mac and the second machine every few seconds, each in its own thread, so that a slow or
+    // unreachable second machine never holds up this Mac's reading. The second one is asked over one
+    // ssh connection kept open (a reading takes about a second: the CPU is watched for one).
+    let far: Arc<Mutex<Option<crate::hardware::Machine>>> = Arc::new(Mutex::new(None));
+    {
+        let (app, stop, far) = (app.clone(), stop.clone(), far.clone());
+        std::thread::spawn(move || {
+            let control = app.ctx().paths.run_dir().join("ssh-hw.sock");
+            while !stop.load(Ordering::Relaxed) {
+                // From the config each time, so that a change to it is seen without a restart.
+                let reading = crate::hardware::remote(&app.ctx()).map(|remote| crate::hardware::ask_through(&remote, Some(&control)));
+                *far.lock().unwrap_or_else(|p| p.into_inner()) = reading;
+                for _ in 0..15 {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        });
+    }
     {
         let (app, stop) = (app.clone(), stop.clone());
         std::thread::spawn(move || {
-            let remote = crate::hardware::remote(&app.ctx());
-            let mut far: Option<crate::hardware::Machine> = None;
-            let mut round = 0u32;
             while !stop.load(Ordering::Relaxed) {
-                if let Some(remote) = remote.as_ref().filter(|_| round % 4 == 0) {
-                    far = Some(crate::hardware::ask(remote));
-                }
                 let mut machines = vec![crate::hardware::here()];
-                machines.extend(far.clone());
+                machines.extend(far.lock().unwrap_or_else(|p| p.into_inner()).clone());
                 *app.hardware.lock().unwrap_or_else(|p| p.into_inner()) = machines;
-                round += 1;
-                for _ in 0..25 {
+                for _ in 0..10 {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }

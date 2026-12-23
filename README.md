@@ -241,9 +241,14 @@ hook reports (the list of models, the question about a new folder): clb sees tho
 - **Machines.** `clb hw` and the page's top line show how busy this Mac is: CPU (the load against
   the number of threads), memory and GPU, read with `sysctl`, `vm_stat` and `ioreg`. A second
   machine (a build server, a shared dev PC) is shown next to it when `remote_host` in the config
-  names it: it is asked over ssh every 20 seconds with one short read-only command. When ssh lands
-  in a container there, set `remote_ram_gb` to the machine's memory, and `remote_capacity_file` to
-  a file the host writes with lines such as `LOAD1=…`, `MEM_AVAIL_GB=…`, `STATE=…`, `WHY="…"`.
+  names it: it is asked over ssh every few seconds with one short read-only command, over one ssh
+  connection that stays open while the page is served. Its CPU is how busy the CPU really was over
+  the last second (`/proc/stat` read twice), not the load: the load also counts what waits for the
+  CPU, over a minute, so a busy machine would always show 100%. When ssh lands in a container there,
+  set `remote_ram_gb` to the machine's memory, and `remote_capacity_file` to a file the host writes
+  with lines such as `LOAD1=…`, `CPU_PCT=…`, `MEM_AVAIL_GB=…`, `STATE=…`, `WHY="…"`. A container sees
+  only the CPU threads it may use; a `CPU_PCT` from the host counts all of them, and is taken first.
+  A reading older than 30 seconds is drawn faded on the page.
 
 ### Workspaces
 
