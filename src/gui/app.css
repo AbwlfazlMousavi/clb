@@ -587,6 +587,7 @@ body.kbd-on .screen:focus { border-color: var(--accent); box-shadow: 0 0 0 2px v
   position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 30;
   max-height: min(340px, 45vh); overflow-y: auto; overscroll-behavior: contain;
 }
+.hints.waiting li { opacity: 0.5; }
 .hints li { display: grid; grid-template-columns: minmax(120px, max-content) 1fr; gap: 12px; padding: 6px 10px; border-radius: 10px; cursor: pointer; align-items: baseline; }
 .hints li[aria-selected="true"], .hints li:hover { background: var(--accent-soft); }
 .hints .hint-value { font-family: var(--mono); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
@@ -666,6 +667,10 @@ dialog input[type="text"], dialog input[type="password"], dialog select, dialog 
   padding: 8px 12px;
 }
 dialog textarea { resize: vertical; min-height: 70px; display: block; }
+.max-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+.max-row label { margin: 0; flex: 1 1 auto; }
+.max-row input[type="number"] { width: 92px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--edge); background: var(--glass); color: inherit; font: inherit; }
+.max-row input[type="number"]:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); outline: none; }
 dialog input:focus, dialog select:focus, dialog textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); outline: none; }
 .optional { font-weight: 400; color: var(--muted); }
 .choices { display: grid; gap: 6px; }

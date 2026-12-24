@@ -783,6 +783,31 @@ fn names_resume_model_and_mode_through_the_page() {
 }
 
 #[test]
+fn the_most_sessions_at_once_is_set_on_the_page() {
+    let env = Env::new();
+    let page = Page::start(&env);
+    assert_eq!(page.ok("state", json!({}))["max_sessions"], 3);
+    // One session runs; a limit of 1 then refuses the next, and a higher one lets it in.
+    let first = page.ok("new", json!({"account": "main", "path": env.work_dir()}))["id"].as_str().unwrap().to_string();
+    page.wait_kind(&first, "idle");
+    assert_eq!(page.ok("max-sessions", json!({"max": 1}))["max_sessions"], 1);
+    assert_eq!(page.ok("state", json!({}))["max_sessions"], 1);
+    let (status, refused) = page.api("new", json!({"account": "main", "path": env.work_dir()}));
+    assert_eq!(status, 400);
+    assert!(refused["error"].as_str().unwrap().contains("max_sessions = 1"), "{refused}");
+    page.ok("max-sessions", json!({"max": 51}));
+    let second = page.ok("new", json!({"account": "main", "path": env.work_dir()}))["id"].as_str().unwrap().to_string();
+    page.wait_kind(&second, "idle");
+    // Only that line of the config changed; what is no number in range is refused and changes nothing.
+    let text = std::fs::read_to_string(env.home.path().join("config.toml")).unwrap();
+    assert!(text.contains("max_sessions = 51") && !text.contains("max_sessions = 3") && text.contains("TESTTOKEN-secret") && text.contains("chat_id = 42"), "{text}");
+    for bad in [json!({"max": 0}), json!({"max": 501}), json!({"max": "many"}), json!({})] {
+        assert_eq!(page.api("max-sessions", bad.clone()).0, 400, "{bad}");
+    }
+    assert_eq!(page.ok("state", json!({}))["max_sessions"], 51);
+}
+
+#[test]
 fn choices_own_answers_and_hints_through_the_page() {
     let env = Env::new();
     std::fs::create_dir(env.work.path().join("src")).unwrap();

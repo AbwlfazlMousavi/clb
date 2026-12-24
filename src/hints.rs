@@ -64,18 +64,27 @@ fn parse_marked(screen: &str) -> (Vec<Hint>, Option<String>) {
     let Some(input) = (1..lines.len()).rev().find(|i| lines[*i].starts_with('❯') && is_border(lines[*i - 1])) else {
         return (Vec::new(), None);
     };
+    // What is being typed is an @file when the last word in the box starts with `@`: the rows are
+    // then files, also one that starts with `/` (a whole path) and one without a sign (see `read_rows`).
+    let files = lines[input].split_whitespace().last().map_or(false, |word| word.starts_with('@'));
     if input + 1 < lines.len() && is_border(lines[input + 1]) {
-        let below = read_rows(lines[input + 2..].iter().copied().collect(), false);
+        let below = read_rows(lines[input + 2..].iter().copied().collect(), false, files);
         if below.0.iter().any(|h| h.kind != "other") {
             return below;
         }
     }
-    read_rows(lines[..input - 1].iter().rev().copied().collect(), true)
+    read_rows(lines[..input - 1].iter().rev().copied().collect(), true, files)
+}
+
+/// A row that is only a path, as the CLI lists what is in a folder outside the project
+/// (`@../` gives `../Dex/`, `../notes.md`: no `+` in front, no description).
+fn bare_path(row: &str) -> bool {
+    !row.is_empty() && !row.chars().any(char::is_whitespace) && (row.contains('/') || row.contains('.')) && !row.starts_with('@')
 }
 
 /// The rows of a list, read from the row next to the input box outwards (`upwards`: the rows
-/// above it, nearest first).
-fn read_rows(rows: Vec<&str>, upwards: bool) -> (Vec<Hint>, Option<String>) {
+/// above it, nearest first). `files`: the list is for an `@file`.
+fn read_rows(rows: Vec<&str>, upwards: bool, files: bool) -> (Vec<Hint>, Option<String>) {
     let mut marked: Option<String> = None;
     let mut hints: Vec<Hint> = Vec::new();
     // A description that runs on to a second row belongs to the row it continues.
@@ -85,7 +94,9 @@ fn read_rows(rows: Vec<&str>, upwards: bool) -> (Vec<Hint>, Option<String>) {
         let text = line.trim();
         let row = text.strip_prefix('❯').map(str::trim_start).unwrap_or(text);
         // (A command whose name is too long for its column is drawn cut short from the left: `…:name`.)
-        let hint = if indent <= 4 && (row.starts_with('/') || row.starts_with('…')) {
+        let hint = if files && !upwards && indent <= 6 && bare_path(row) {
+            Some(Hint { value: row.to_string(), description: String::new(), kind: "path" })
+        } else if !files && indent <= 4 && (row.starts_with('/') || row.starts_with('…')) {
             let (name, description) = split_columns(row);
             Some(Hint { value: name.to_string(), description: description.to_string(), kind: "command" })
         } else if indent <= 6 && marker(row).is_some() {
@@ -126,6 +137,12 @@ fn read_rows(rows: Vec<&str>, upwards: bool) -> (Vec<Hint>, Option<String>) {
     (hints, marked)
 }
 
+/// `../` for `@..`, `../../` for `@../..`: the folder that a word made only of `..` steps names.
+fn folder_above(token: &str) -> Option<String> {
+    let path = token.strip_prefix('@')?;
+    (!path.is_empty() && path.split('/').all(|step| step == "..")).then(|| format!("{path}/"))
+}
+
 /// With `more`: at most this many suggestions, and at most this many presses of ↓ to find them.
 /// (Newer CLIs show about twenty rows at a time, so ↓ has to go through those first.)
 const MORE: usize = 60;
@@ -160,12 +177,14 @@ pub fn fetch(ctx: &Ctx, id: &str, token: &str, origin: &str, more: bool) -> Resu
     // The list appears a moment after the last character; files can take a little longer.
     let mut found = Vec::new();
     let mut same = 0;
-    for _ in 0..10 {
-        sleep_ms(120);
+    for _ in 0..12 {
+        sleep_ms(110);
         let now = tmux.capture(&name, 0).map(|screen| parse(&screen)).unwrap_or_default();
         same = if !now.is_empty() && now == found { same + 1 } else { 0 };
         found = now;
-        if same >= 1 {
+        // Three readings that say the same: files are found a little after the first rows show,
+        // and a list that is still changing is not the answer.
+        if same >= 2 {
             break;
         }
     }
@@ -202,6 +221,13 @@ pub fn fetch(ctx: &Ctx, id: &str, token: &str, origin: &str, more: bool) -> Resu
             }
         }
         found.truncate(MORE);
+    }
+    // `@..` (and `@../..`): Claude looks for files with those dots in their names; the folder above
+    // is what is usually meant, so it is offered first.
+    if let Some(up) = folder_above(token) {
+        if !found.iter().any(|h| h.value == up) {
+            found.insert(0, Hint { value: up, description: "the folder above".to_string(), kind: "path" });
+        }
     }
     // Take the typed text out again, one Backspace per character.
     let erase: Vec<&str> = std::iter::repeat("BSpace").take(token.chars().count()).collect();
@@ -273,6 +299,38 @@ mod tests {
         // Only the status line under the box: no list.
         let idle = "────────────────\n❯ \n────────────────\n  ◆ Opus 5.5 │ ctx 0%\n  ⏵⏵ auto mode on";
         assert!(parse(idle).is_empty());
+    }
+
+    #[test]
+    fn a_folder_outside_the_project() {
+        // `@../`: the rows are only paths, with no `+` in front; the first one is marked.
+        let screen = "\
+─────────────────────────────────────────────────────── fix-chart-candle-holes ─
+❯ @../
+────────────────────────────────────────────────────────────────────────────────
+  ❯ ../aff-mobile-design/
+    ../Amnezia-Panel/
+    ../notes.md
+    ↓ 9 more
+";
+        let (hints, marked) = parse_marked(screen);
+        let values: Vec<&str> = hints.iter().map(|h| h.value.as_str()).collect();
+        assert_eq!(values, ["../aff-mobile-design/", "../Amnezia-Panel/", "../notes.md"]);
+        assert!(hints.iter().all(|h| h.kind == "path"));
+        assert_eq!(marked.as_deref(), Some("../aff-mobile-design/"));
+        // A whole path is a file there, not a command; one the CLI cut short is left out.
+        let whole = "────────\n❯ look at @../..\n────────\n    + /Users/me/notes.md\n    + /Users/me/a…/b.md\n";
+        let hints = parse(whole);
+        assert_eq!(hints.len(), 1);
+        assert_eq!((hints[0].value.as_str(), hints[0].kind), ("/Users/me/notes.md", "path"));
+        assert_eq!(folder_above("@..").as_deref(), Some("../"));
+        assert_eq!(folder_above("@../..").as_deref(), Some("../../"));
+        assert_eq!((folder_above("@../"), folder_above("@.."), folder_above("@src/.."), folder_above("/..")), (None, Some("../".to_string()), None, None));
+        // Another session Claude can mention is no file, and the status line is no list.
+        let other = "────────\n❯ @doc\n────────\n  ❯ @\"Docker dev staging prod\"   message session · on this machine\n";
+        assert!(parse(other).is_empty());
+        let none = "────────\n❯ @zzzz\n────────\n  ◆ Opus 5.5 │ ctx 0%\n  5h ███░░ 36% ⏳3h 6m │ 7d ██░ 92%\n  ⏵⏵ auto mode on (shift+tab to cycle)\n";
+        assert!(parse(none).is_empty());
     }
 
     #[test]

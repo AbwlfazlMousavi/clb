@@ -213,7 +213,9 @@ When Claude asks something, the session waits and `clb screen <id>` shows the di
   that is being typed: its commands, your own commands and skills, files and folders. clb keeps no
   list of its own. It types the word into the session's input box, reads the list Claude draws
   next to the box (under it in newer versions of Claude Code, above it in older ones), and takes the word out again. Claude shows a few rows at a time and scrolls with
-  the down arrow; `--more` reads further down the same list (up to 60). A name Claude had to cut
+  the down arrow; `--more` reads further down the same list (up to 60). For `@../` Claude lists
+  what is in the folder above as plain paths, which are read too; for `@..` it looks for files with
+  dots in their names, so clb puts the folder above (`../`) first. A name Claude had to cut
   short on the screen (`…:long-plugin-command`) is not offered, because it cannot be written from
   what is shown; type such a command yourself.
 
@@ -515,6 +517,10 @@ without its place there):
 | `clb serve -d`, `clb stop`, `clb pair`, `clb lock`, `clb unlock` | **Telegram**: save the token and proxy, pair, start, stop, lock, unlock |
 | `clb gui --stop` | **Check → Stop serving this page** |
 | `clb --version`, `clb --help` | the version next to the title, **Help** |
+
+**The most sessions at once.** Settings on the page has **Most sessions running at once** (1 to
+500). It writes the `max_sessions` line of the config file and changes nothing else in it; a new,
+resumed or moved session is refused when that many run already.
 
 **Keyboard, search, colours.** With **Keyboard to the screen** on (Settings, or the **Keys**
 switch above the screen; on by default) the arrow keys, Tab, Shift+Tab, Space, PgUp and PgDn go to

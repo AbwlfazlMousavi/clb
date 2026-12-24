@@ -254,7 +254,7 @@ pub fn move_to(ctx: &Ctx, id: &str, to: &str, origin: &str, allow_risky: bool) -
     }
     let running = registry::list(ctx, false).iter().filter(|s| s.alive).count();
     if !old.alive && running >= ctx.cfg.max_sessions {
-        bail!("{running} sessions are already running (max_sessions = {}); close one first", ctx.cfg.max_sessions);
+        bail!("{running} sessions are already running (max_sessions = {}); close one first, or raise the limit (Settings on the page, or max_sessions in the config file)", ctx.cfg.max_sessions);
     }
 
     let was_running = old.alive;

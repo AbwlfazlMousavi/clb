@@ -248,7 +248,7 @@ pub fn launch(ctx: &Ctx, req: NewSession) -> Result<SessionMeta> {
     }
     let alive = registry::list(ctx, false).iter().filter(|s| s.alive).count();
     if alive >= ctx.cfg.max_sessions {
-        bail!("{alive} sessions are already running (max_sessions = {}); close one first", ctx.cfg.max_sessions);
+        bail!("{alive} sessions are already running (max_sessions = {}); close one first, or raise the limit (Settings on the page, or max_sessions in the config file)", ctx.cfg.max_sessions);
     }
 
     let id = new_id(ctx);

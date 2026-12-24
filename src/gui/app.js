@@ -1603,6 +1603,45 @@
     } catch (error) { failed(error); }
   }
 
+  // ---- the most sessions that may run at once (max_sessions in the config file) ---------------------
+  // `fresh`: the dialog is being opened, so the field shows what is saved (not while it is edited).
+  function renderMax(fresh) {
+    if (!view.data) return;
+    const running = view.data.sessions.filter((s) => s.kind !== 'ended').length;
+    const box = $('set-max');
+    box.max = String(view.data.max_sessions_ceiling || 500);
+    if (fresh) {
+      box.value = String(view.data.max_sessions);
+      $('max-error').hidden = true;
+    }
+    $('max-hint').textContent = running + ' of ' + view.data.max_sessions + ' are running now. A new, resumed or moved session is refused at the limit. Each one is a Claude process of its own on this Mac.';
+  }
+
+  async function saveMax(event) {
+    event.preventDefault();
+    const error = $('max-error');
+    error.hidden = true;
+    const max = Number($('set-max').value);
+    const top = (view.data && view.data.max_sessions_ceiling) || 500;
+    if (!Number.isInteger(max) || max < 1 || max > top) {
+      error.textContent = 'A whole number from 1 to ' + top + '.';
+      error.hidden = false;
+      return;
+    }
+    $('max-save').disabled = true;
+    try {
+      const saved = await api('max-sessions', { max });
+      await freshState();
+      renderMax(true);
+      toast('Up to ' + saved.max_sessions + ' sessions can run at once');
+    } catch (problem) {
+      error.textContent = problem.message;
+      error.hidden = false;
+    } finally {
+      $('max-save').disabled = false;
+    }
+  }
+
   function renderKeyboard() {
     const on = keyboardOn();
     $('btn-kbd').setAttribute('aria-pressed', String(on));
@@ -1941,6 +1980,7 @@
 
   function renderHints() {
     const list = $('hints');
+    list.classList.remove('waiting');
     list.replaceChildren();
     view.hints.forEach((hint, i) => {
       const item = make('li');
@@ -1989,6 +2029,8 @@
         if (tabbed && view.hints.length) takeHint(0);
       } catch (error) { if (asked === hintAsked) hideHints(); }
     };
+    // The rows that are shown are for what was written a moment ago: dimmed until the new ones come.
+    $('hints').classList.add('waiting');
     // Tab asks at once; typing waits for a pause, so that each key does not ask again.
     if (tabbed) ask(); else hintTimer = setTimeout(ask, 250);
     return true;
@@ -2872,7 +2914,8 @@
     // An empty search box closes again when it is left.
     $('search').addEventListener('blur', () => { if (!$('search').value.trim()) closeSearch(); });
     $('btn-kbd').addEventListener('click', () => setKeyboard(!keyboardOn()));
-    $('btn-settings').addEventListener('click', () => { renderKeyboard(); $('dlg-settings').showModal(); });
+    $('btn-settings').addEventListener('click', () => { renderKeyboard(); renderMax(true); $('dlg-settings').showModal(); });
+    $('form-max').addEventListener('submit', saveMax);
     $('settings-close').addEventListener('click', () => $('dlg-settings').close());
     $('set-keyboard').addEventListener('change', () => setKeyboard($('set-keyboard').checked));
     $('screen').addEventListener('scroll', () => {

@@ -582,6 +582,13 @@ fn api(app: &App, name: &str, body: &Value) -> Answer {
             let view = session(app, body)?;
             Ok(json!({"id": view.meta.id, "prompts": crate::prompts::of(&ctx.paths.session_dir(&view.meta.id))}))
         }
+        // The most sessions that may run at once (`max_sessions` in the config file).
+        "max-sessions" => {
+            let max = body.get("max").and_then(Value::as_u64).ok_or_else(|| fail(400, "expected max as a whole number"))? as usize;
+            crate::config::Config::set_max_sessions(&ctx.paths, max).map_err(|e| fail(400, e))?;
+            app.reload();
+            Ok(json!({"max_sessions": max}))
+        }
         // The page's own settings.
         "settings-save" => {
             let mut now = settings(ctx);
@@ -1118,6 +1125,8 @@ fn state(app: &App) -> Value {
         .collect();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "max_sessions": ctx.cfg.max_sessions,
+        "max_sessions_ceiling": crate::config::MAX_SESSIONS_CEILING,
         "accounts": accounts,
         "sessions": sessions,
         "workspaces": workspaces,

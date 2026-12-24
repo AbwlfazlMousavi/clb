@@ -140,6 +140,9 @@ fn default_tmux() -> String {
 fn default_usage() -> String {
     crate::util::home_dir().join(".clb/usage").display().to_string()
 }
+/// The highest `max_sessions` the page offers to set (each session is a Claude process of its own).
+pub const MAX_SESSIONS_CEILING: usize = 500;
+
 fn default_max() -> usize {
     12
 }
@@ -226,6 +229,27 @@ impl Config {
         std::fs::metadata(paths.config())
             .map(|m| m.permissions().mode() & 0o077 == 0)
             .unwrap_or(false)
+    }
+
+    /// The most sessions that may run at once: the `max_sessions` line at the top of the config
+    /// file (before the first `[table]`), keeping everything else (comments too).
+    pub fn set_max_sessions(paths: &Paths, max: usize) -> Result<()> {
+        if !(1..=MAX_SESSIONS_CEILING).contains(&max) {
+            bail!("the most sessions at once is a number from 1 to {MAX_SESSIONS_CEILING}");
+        }
+        let path = paths.config();
+        let text = std::fs::read_to_string(&path)?;
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let first_table = lines.iter().position(|l| l.trim().starts_with('[')).unwrap_or(lines.len());
+        let line = format!("max_sessions = {max}");
+        match lines[..first_table].iter().position(|l| l.trim().strip_prefix("max_sessions").map_or(false, |rest| rest.trim_start().starts_with('='))) {
+            Some(at) => lines[at] = line,
+            None => lines.insert(first_table, line),
+        }
+        let text = lines.join("\n") + "\n";
+        // Never leave a config that cannot be read.
+        toml::from_str::<Config>(&text).context("the new config would not be valid")?;
+        write_private(&path, &text)
     }
 
     /// Write a new chat id into the config file, keeping everything else (comments too).

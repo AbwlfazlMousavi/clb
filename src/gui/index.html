@@ -190,6 +190,13 @@
   <h2 id="settings-title">Settings</h2>
   <label class="tick"><input id="set-keyboard" type="checkbox"> Keyboard to the screen</label>
   <p class="hint">↑ ↓ ← → Tab Space PgUp PgDn go to the session while you are not typing in a field. Click the screen and Enter, Esc, ⌫ and the digits go there too.</p>
+  <form id="form-max" class="max-row">
+    <label for="set-max">Most sessions running at once</label>
+    <input id="set-max" type="number" min="1" max="500" step="1" inputmode="numeric" required>
+    <button id="max-save" type="submit">Save</button>
+  </form>
+  <p id="max-hint" class="hint"></p>
+  <p id="max-error" class="error" role="alert" hidden></p>
   <div class="dialog-actions">
     <button id="settings-close" type="button">Close</button>
   </div>
@@ -437,7 +444,7 @@
     <p>As in a terminal, <kbd>↑</kbd> in the box (on its first line) brings back the last prompt or <code>/command</code> you sent to this session, <kbd>↑</kbd> again the one before, and <kbd>↓</kbd> goes forward again, past the newest to what you were writing. It has what was sent from here, from the bot, with <code>clb send</code> or in the session's own window, and it comes along when you resume the session.</p>
 
     <h3>Claude's own hints for / and @</h3>
-    <p>While you write a word that starts with <code>/</code> (a command) or <code>@</code> (a file or folder), anywhere in your text, a list opens over the screen, right above the text box (it scrolls when Claude suggests many). You can ignore it and keep writing; choosing from it puts the choice into your text in place of that word. It is the list Claude itself shows in its input box: its commands, your own commands and skills, and the files and folders it finds. <kbd>↓</kbd> and <kbd>↑</kbd> move through it, <kbd>Tab</kbd> takes the marked one (or the first; pressed before the list has come, it waits for it and takes its first row, as Tab does in Claude), a click takes that one, <kbd>Esc</kbd> hides it. In an empty box, <kbd>Tab</kbd> takes Claude's suggested next prompt. Choosing a folder shows what is inside it. Claude shows a few rows at a time and scrolls with the down arrow: the row <b>More…</b> reads further down its list (up to 60), and typing more letters narrows it down.</p>
+    <p>While you write a word that starts with <code>/</code> (a command) or <code>@</code> (a file or folder), anywhere in your text, a list opens over the screen, right above the text box (it scrolls when Claude suggests many). You can ignore it and keep writing; choosing from it puts the choice into your text in place of that word. It is the list Claude itself shows in its input box: its commands, your own commands and skills, and the files and folders it finds. <kbd>↓</kbd> and <kbd>↑</kbd> move through it, <kbd>Tab</kbd> takes the marked one (or the first; pressed before the list has come, it waits for it and takes its first row, as Tab does in Claude), a click takes that one, <kbd>Esc</kbd> hides it. In an empty box, <kbd>Tab</kbd> takes Claude's suggested next prompt. Choosing a folder shows what is inside it. <code>@..</code> offers the folder above first (<code>@../</code>), and <code>@../</code> lists what is in it. While you go on writing, the rows turn pale until the list for the new word is there. Claude shows a few rows at a time and scrolls with the down arrow: the row <b>More…</b> reads further down its list (up to 60), and typing more letters narrows it down.</p>
     <p>To get the list, clb types the word into the session's input box, reads the list and takes the word out again. It does not do that while a dialog is open.</p>
 
     <h3>While Claude is working: send now</h3>
@@ -467,6 +474,7 @@
     <p><b>Add an account</b> makes a new one: a config folder of its own (<code>~/.claude-account-7</code>), a shell command of its own (<code>claude7</code>, written into clb's own marked block at the end of <code>~/.zshrc</code>; no other line is changed, and the file as it was is kept in <code>~/.clb</code>), and a place in clb. <b>Log in</b> opens Claude's own login in a Terminal window; it continues in your browser. Open a new terminal to use the new command there.</p>
 
     <h3>Your keyboard and the screen</h3>
+    <p><b>Settings</b> also has <b>Most sessions running at once</b>: a new, resumed or moved session is refused when that many run already. It is the <code>max_sessions</code> line of clb's config file, so the terminal and the bot go by the same number.</p>
     <p>With <b>Keyboard to the screen</b> on (Settings, or the <b>Keys</b> switch above the screen; on by default), the keyboard works on the session like in a terminal. While you are not typing in a field, <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> <kbd>Tab</kbd> <kbd>⇧Tab</kbd> <kbd>Space</kbd> <kbd>PgUp</kbd> <kbd>PgDn</kbd> go to the session. Click the screen (it gets a coloured edge) and <kbd>Enter</kbd>, <kbd>Esc</kbd>, <kbd>⌫</kbd> and the digits go there too. Those four only work with the screen clicked, so that a stray Enter cannot answer a dialog. Switched off, the keyboard does what it does on any page, and Tab moves between the buttons.</p>
 
     <h3>Snippets</h3>
